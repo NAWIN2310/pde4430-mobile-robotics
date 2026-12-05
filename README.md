@@ -1,0 +1,395 @@
+# PDE4430 Mobile Robotics: pusher_bot
+
+A differential-drive robot with a V-shaped plough that pushes a large sphere, a small
+sphere and an upright cylinder through the opening of the loading bay in the
+`assessment_bay` world (ROS 2 Jazzy, Gazebo Harmonic).
+
+It can be driven by keyboard teleoperation with live sensor feedback, or switched into an
+autonomous mode. In autonomous mode it finds the objects and the bay with its camera,
+remembers them in the odometry frame, plans straight pushes and delivers a chosen object.
+
+**Video:** _add your link here_
+
+---
+
+## Contents
+
+1. [Quick start](#1-quick-start)
+2. [Robot design (approach)](#2-robot-design-approach)
+3. [Software architecture](#3-software-architecture)
+4. [Perception](#4-perception)
+5. [Autonomy strategy](#5-autonomy-strategy)
+6. [Safety features](#6-safety-features)
+7. [Third-party nodes used](#7-third-party-nodes-used)
+8. [Testing](#8-testing)
+9. [Tuning and known limitations](#9-tuning-and-known-limitations)
+10. [Repository layout and git workflow](#10-repository-layout-and-git-workflow)
+
+---
+
+## 1. Quick start
+
+### Requirements
+
+* Ubuntu 24.04, ROS 2 Jazzy, Gazebo Harmonic
+* `sudo apt install ros-jazzy-ros-gz ros-jazzy-xacro ros-jazzy-robot-state-publisher python3-opencv`
+* The world package [`assessment_bay`](https://github.com/sameerkishore/ros2_assessment_world) in the same workspace
+
+### Build
+
+```bash
+mkdir -p ~/ros2_ws/src && cd ~/ros2_ws/src
+git clone https://github.com/sameerkishore/ros2_assessment_world.git
+git clone <this repository> pde4430
+cd ~/ros2_ws
+colcon build --symlink-install
+source install/setup.bash
+```
+
+### Run: teleoperation
+
+```bash
+# Terminal 1: world + robot + bridge + safety filter + sensor monitors + RViz
+ros2 launch pde4430_robot sim.launch.py            # add render_engine:=ogre2 on native Ubuntu
+
+# Terminal 2: keyboard driving (needs its own terminal)
+ros2 run pde4430_tools teleop_keyboard
+```
+
+```
+   q   w   e        w/x forward/back, a/d rotate, q/e/z/c arcs, s/SPACE stop
+   a   s   d        +/- linear speed, ]/[ angular speed, p precision mode (30 %)
+   z   x   c        b toggle E-STOP, Ctrl-C quit (robot stops)
+   1/2/3 target large sphere / small sphere / cylinder, m start/stop autonomy
+```
+
+The teleop status line shows the commanded speed, the closest lidar return in each
+direction, the strip detector's offset and the autonomy state.
+
+### Run: autonomous delivery
+
+```bash
+ros2 launch pde4430_robot sim.launch.py autonomy:=true
+ros2 run pde4430_tools teleop_keyboard     # press 1, 2 or 3 to choose, then m
+```
+
+Without teleop:
+
+```bash
+ros2 topic pub --once /autonomy/target std_msgs/String "data: large_sphere"
+ros2 topic pub --once /autonomy/enable std_msgs/Bool "data: true"
+ros2 topic echo /autonomy/status
+```
+
+Any movement key takes control back immediately. Deliver the large sphere first (see §5).
+
+Reset the objects without restarting Gazebo:
+`ros2 launch assessment_bay spawn_objects.launch.py`, then
+`ros2 topic pub --once /world_model/reset std_msgs/msg/Empty`.
+
+---
+
+## 2. Robot design (approach)
+
+![Robot design](docs/robot_design.png)
+
+| Requirement from the task | Design choice |
+|---|---|
+| Fit in 0.5 × 0.5 m at spawn | Footprint 0.494 × 0.467 m (checked from the URDF geometry). Spawned 0.077 m behind the pad centre so the footprint is centred on the pad. |
+| Move the 0.6 m large sphere through a 1.0 m opening | V-plough with a 93° opening: the sphere rests on both arm tips, so it cannot roll off sideways. Straight pushes only (§5), because the sphere leaves only 0.2 m clearance each side. |
+| Also handle a 0.2 m sphere and an upright 0.4 m cylinder | The small objects slide into the apex of the V and rest against the back plate. The plough's bottom edge is 0.01 m above the floor, so the small sphere cannot pass under it. The top edge is 0.16 m, so the cylinder is always pushed below its centre of mass (0.2 m) and does not tip: the tipping condition μ·h > r gives h > 0.2 m with μ = 0.5. |
+| Objects must centre themselves | Plough faces have low friction (μ = 0.2). Wheels have μ = 1.0, casters μ = 0. |
+| See the bay walls with a laser | 2D lidar at 0.43 m: below the 0.5 m bay walls, above the plough. A camera pole behind it hides only the rear 28°, so the scan covers ±166°. |
+| See the floor strip and objects | Camera at 0.58 m pitched 29° down (640 × 480, 69° HFOV). It sees from the plough tips out to the far side of the arena. |
+| Drive precisely while pushing | Differential drive (wheel separation 0.33 m, radius 0.05 m). Two ball casters, with the centre of mass close to the axle. |
+
+The robot is defined in [`pde4430_robot/urdf/pusher_bot.urdf.xacro`](pde4430_robot/urdf/pusher_bot.urdf.xacro).
+Every link has collision and inertial properties. Sensors and the drive use the
+Gazebo Harmonic systems `DiffDrive`, `JointStatePublisher`, `gpu_lidar` and `camera`.
+
+---
+
+## 3. Software architecture
+
+Six packages, each with one responsibility:
+
+| Package | Type | Responsibility |
+|---|---|---|
+| `pde4430_interfaces` | ament_cmake | Custom messages |
+| `pde4430_robot` | ament_cmake | URDF, ros_gz bridge configuration, simulation launch |
+| `pde4430_tools` | ament_python | Teleoperation, safety filter, lidar monitor, strip detector, RViz config |
+| `pde4430_perception` | ament_python | Camera model, object and strip localisation |
+| `pde4430_autonomy` | ament_python | World model, push state machine, push controller |
+| `integration_test/` | scripts | Closed-loop test of all nodes without ROS (§8) |
+
+All algorithmic code lives in `core/` sub-packages that do not import ROS. The nodes are
+thin wrappers that convert messages and parameters. This keeps the logic unit-testable
+and the nodes readable.
+
+### Information flow
+
+```mermaid
+flowchart LR
+    subgraph Gazebo[Gazebo Harmonic]
+        DD[DiffDrive]
+        LID[gpu_lidar]
+        CAM[camera]
+    end
+    BR[ros_gz_bridge]
+    DD <--> BR
+    LID --> BR
+    CAM --> BR
+
+    BR -- /scan --> SM[scan_monitor]
+    BR -- /camera/image_raw --> SD[strip_detector]
+    BR -- /camera/image_raw<br>/camera/camera_info --> OD[object_detector]
+    BR -- /odom --> WM[world_model]
+    BR -- /odom --> PC[push_controller]
+
+    SM -- /scan_summary --> SAF[cmd_vel_safety]
+    SM -- /scan_summary --> PC
+    SM -- /scan_summary --> TEL[teleop_keyboard]
+    SM -- /scan_markers --> RV[RViz]
+    SD -- /strip_detection --> TEL
+    OD -- /detections --> WM
+    WM -- /world_model --> PC
+    WM -- /world_model/markers --> RV
+    PC -- /autonomy/status --> TEL
+    PC -- /autonomy/plan --> RV
+    TEL -- /autonomy/enable<br>/autonomy/target --> PC
+    TEL -- /cmd_vel_in --> SAF
+    TEL -- /estop --> SAF
+    PC -- /cmd_vel_auto --> SAF
+    SAF -- /cmd_vel --> BR
+```
+
+`cmd_vel_safety` is the only node that publishes `/cmd_vel`. Teleop and autonomy both
+go through it, and a non-zero teleop command always wins.
+
+<!-- Add the RQT graph from the running system: ros2 run rqt_graph rqt_graph -> save as docs/rqt_graph.png -->
+![RQT graph](docs/rqt_graph.png)
+
+### Nodes
+
+| Node | Package | Subscribes | Publishes | Role |
+|---|---|---|---|---|
+| `teleop_keyboard` | tools | `scan_summary`, `strip_detection`, `autonomy/status` | `cmd_vel_in`, `estop`, `autonomy/enable`, `autonomy/target` | Sticky-key driving, speed scaling, precision mode, e-stop, autonomy control, live status line |
+| `cmd_vel_safety` | tools | `cmd_vel_in`, `cmd_vel_auto`, `estop`, `scan_summary` | `cmd_vel` | Picks the command source (teleop over autonomy), clamps speed, ramps acceleration, watchdog, e-stop, optional front slowdown |
+| `scan_monitor` | tools | `scan` | `scan_summary`, `scan_markers` | Closest return per sector (front/left/right/rear); colour-coded arcs in RViz |
+| `strip_detector` | tools | `image` | `strip_detection`, `strip_debug_image`, `strip_mask` | Yellow strip: image offset, size and angle, for steering and display. HSV thresholds can be tuned live |
+| `object_detector` | perception | `image`, `camera_info` | `detections`, `detections/debug_image` | All three objects and the strip, located in metres in `base_footprint` |
+| `world_model` | autonomy | `detections`, `odom`, `world_model/reset` | `world_model`, `world_model/markers` | Smoothed object and bay positions in `odom` |
+| `push_controller` | autonomy | `odom`, `world_model`, `scan_summary`, `autonomy/enable`, `autonomy/target` | `cmd_vel_auto`, `autonomy/status`, `autonomy/plan` | Runs the push state machine |
+
+### Custom messages (`pde4430_interfaces`)
+
+| Message | Fields | Used for |
+|---|---|---|
+| `StripDetection` | `header`, `detected`, `offset` (−1…1), `area_fraction`, `bottom_fraction`, `angle` | Image-space strip information for the teleop display |
+| `ScanSummary` | `header`, `front_min`, `left_min`, `right_min`, `rear_min`, `nearest_range`, `nearest_angle` | Compact obstacle information for safety, autonomy and display |
+| `Detection` | `label`, `reliable`, `x`, `y`, `yaw`, `range`, `bearing`, `area_fraction`, `last_seen` | One located object or landmark |
+| `DetectionArray` | `header`, `detections[]` | Detector output (`base_footprint`) and world model (`odom`) |
+
+Standard messages are used for everything else: `geometry_msgs/Twist`, `std_msgs/Bool`,
+`std_msgs/String`, `nav_msgs/Odometry`, `sensor_msgs/LaserScan`, `Image`, `CameraInfo`,
+and `visualization_msgs/MarkerArray`.
+
+### Frames
+
+`odom → base_footprint` comes from the DiffDrive system (wheel odometry). `base_footprint
+→ base_link → {wheels, plough, lidar_link, camera_link → camera_optical_frame}` comes from
+`robot_state_publisher`. The world model and all plans are in `odom`.
+
+---
+
+## 4. Perception
+
+Each object has a unique colour: blue large sphere, red small sphere, green cylinder,
+yellow strip. The grey obstacles and the light-blue start pad are rejected by the
+saturation threshold.
+
+1. **Segmentation.** Each target is found with an HSV threshold, a morphological
+   open/close and the largest contour. Red wraps around hue 0, which is handled by
+   allowing `h_low > h_high`.
+2. **Objects: size from silhouette.** The object's radius is known, so its distance
+   follows from how wide it looks. For a sphere, the two silhouette rays on the widest
+   image row are tangent to it. The angle between them is 2α, with sin α = r / d, and the
+   centre lies on their bisector. For an upright cylinder, the horizontal bearings of its
+   two edges give the same relation. This still works when the top of the large sphere
+   is above the image, which is the normal case because the camera is lower than the
+   sphere.
+3. **Strip: ground projection.** The strip lies on the floor, so every contour pixel is
+   projected onto the ground plane using the camera height and pitch. A principal-axis fit
+   gives the strip centre and direction in metres. The estimate is marked reliable only if
+   the projected length is close to the known 1 m, i.e. the whole strip is in view.
+4. Estimates cut off by the image edge are flagged `reliable = false` and ignored by the
+   world model.
+
+Synthetic-image tests (`pde4430_perception/test`) render the objects with the robot's
+real camera geometry. Positions are recovered within 8 % of range for 0.75–3 m, and the
+strip within 5 cm and 3°.
+
+![Synthetic camera frame from the integration test](docs/synthetic_camera_debug.png)
+_Synthetic frame from the integration test (not Gazebo): the cylinder and strip are
+located about 5 m away. The light-blue start pad and the dark plough are correctly ignored._
+
+---
+
+## 5. Autonomy strategy
+
+![Push strategy](docs/bay_strategy.png)
+
+**Why straight legs:** the brief marks efficiency by the number of corrections, and the
+large sphere has only 0.2 m clearance each side of the opening. The robot therefore makes
+at most two straight pushes:
+
+1. **Leg 1:** object → **stage point** 0.9 m in front of the opening, on the object's slot
+   line. This leg is skipped if the object is already lined up.
+2. **Leg 2:** stage point → the object's **slot** in the bay, straight along the bay normal.
+
+**Slots:** large sphere at the back centre (0.82 m deep); small sphere and cylinder side
+by side in front of it (0.25 m deep, ±0.22 m). All three fit, and each sits completely
+past the strip. The large sphere must go first: once small objects are in the front row,
+there is no room for it to pass them.
+
+**Why odometry during pushes, not visual servoing:** the 0.6 m sphere fills the camera
+view while it is being pushed. The push line is planned from camera observations
+beforehand. The push then follows that line on wheel odometry with cross-track correction,
+and the object's new position is predicted from the plough geometry.
+
+### State machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> PLAN: enable
+    PLAN --> SEARCH: object or bay unknown
+    SEARCH --> PLAN: both found
+    SEARCH --> FAILED: all lookouts visited
+    PLAN --> DONE: already in bay
+    PLAN --> FAILED: another object on the push path
+    PLAN --> APPROACH: legs planned
+    APPROACH --> APPROACH: new object on route, re-route
+    APPROACH --> BLOCKED: lidar obstacle less than 0.35 m
+    APPROACH --> ALIGN: at pre-push pose
+    ALIGN --> PLAN: estimate moved more than 0.15 m (replan)
+    ALIGN --> FAILED: object on push path
+    ALIGN --> PUSH: aligned
+    PUSH --> BACK_OFF: leg complete / object slipped
+    PUSH --> BLOCKED: wall less than 0.15 m
+    BACK_OFF --> APPROACH: next leg
+    BACK_OFF --> PLAN: after a slip
+    BACK_OFF --> DONE: last leg
+```
+
+* **APPROACH** drives to a pre-push pose 0.25 m behind the object. It goes around the
+  object and any other known object, adding waypoints where a straight path would pass
+  too close.
+* **ALIGN** turns to the push heading and then checks the plan against the latest
+  observation. Facing the push line, the camera can also see whether anything else is
+  in the way.
+* **SEARCH** spins a full turn. If something is still missing, it drives to a lookout
+  point (1.7 m ahead, or 3.2 m ahead and 1.8 m to either side, relative to the start)
+  and spins again.
+* Autonomy switches itself off on DONE, BLOCKED or FAILED, and the reason is shown in teleop.
+
+What the robot does **not** use: Gazebo pose topics, set-pose services or attachments.
+Only the camera, lidar and wheel odometry are used. Objects move only by contact with the plough.
+
+---
+
+## 6. Safety features
+
+* **Single command gate.** Only `cmd_vel_safety` drives the wheels. It clamps speed
+  (0.3 m/s, 1.2 rad/s) and limits acceleration (0.4 m/s² up, 0.8 m/s² down). Gentle
+  starts keep spheres seated in the plough.
+* **Watchdog.** If no command arrives within 0.5 s (teleop closed, node crashed), the
+  robot ramps to a stop.
+* **E-stop.** The `b` key stops the robot immediately, bypassing the ramp, until released.
+  The robot never resumes moving on release.
+* **Operator override.** A non-zero teleop command beats autonomy, and any movement key
+  switches autonomy off.
+* **Autonomy guards.** It stops for lidar obstacles during approach and for wall contact
+  during pushes. It refuses to push when another object is on the path, and treats
+  missing lidar data (more than 1 s old) as blocked. It never drives through a known object.
+* **Input validation.** HSV parameters are range-checked. NaN or infinite velocities
+  become 0. Unknown targets and unsupported image encodings are rejected with an error.
+
+---
+
+## 7. Third-party nodes used
+
+| Node | What it gives | Why it fits |
+|---|---|---|
+| `ros_gz_bridge/parameter_bridge` | Converts Gazebo transport messages to ROS 2 (`cmd_vel`, `odom`, `tf`, `joint_states`, `scan`, camera, `clock`) | Gazebo Harmonic does not speak ROS; the bridge is the standard connection. Ground-truth pose topics are deliberately **not** bridged. |
+| `ros_gz_sim/create` | Spawns the URDF from `robot_description` | The world package's documented spawn method |
+| `robot_state_publisher` | TF for the robot's links from the URDF and joint states | Needed for RViz and for sensor frames |
+| `rviz2` | Shows the scan, sector arcs, world model, plan and camera debug images outside Gazebo | Standard visualisation; the config is in `pde4430_tools/rviz/tools.rviz` |
+| `rqt_reconfigure`, `rqt_image_view`, `rqt_graph` (optional) | Live HSV tuning, image viewing, graph | Tuning colour thresholds under Gazebo lighting |
+
+No navigation stack is used: the task needs straight, precisely aligned pushes rather
+than general path planning, and a small state machine is easier to explain, test and tune.
+
+---
+
+## 8. Testing
+
+| Level | What | How to run |
+|---|---|---|
+| Unit | Velocity ramps and command selection, scan sectors, strip detection (22 tests) | `cd pde4430_tools && python3 -m pytest test` |
+| Unit | Camera model; object and strip localisation on images rendered with the robot's camera geometry (17 tests) | `cd pde4430_perception && python3 -m pytest test` |
+| Logic simulation | World model and push state machine in a 2D kinematic simulator with a plough contact model, camera field-of-view visibility and detection noise (57 tests) | `cd pde4430_autonomy && python3 -m pytest test` |
+| Integration | All nodes' real callbacks in a closed loop with fake rclpy, rendered camera images and ray-cast lidar | `python3 integration_test/run_integration.py large_sphere` |
+| Gazebo | Full system | §1 |
+
+Logic-simulation results over 100 random layouts, with 3 cm detection noise:
+
+* One object at a time: every object was delivered in all 100 layouts, with 0 corrections.
+* All three in sequence (large sphere first): all three delivered in 76 of 100. The rest
+  stop safely with BLOCKED or FAILED when one object lies on another's push path. In 30
+  further layouts, the robot never drove into an object and never looped.
+
+These tests check the logic, not physics. Friction, rolling and contact dynamics are
+only tested in Gazebo.
+
+---
+
+## 9. Tuning and known limitations
+
+**Tuning in Gazebo**
+
+* Colour thresholds: `ros2 run rqt_reconfigure rqt_reconfigure` while watching
+  `/detections/debug_image`. If detection is patchy under Gazebo lighting, lower `s_low`
+  and `v_low` before widening the hue band. Copy the final values into
+  `pde4430_perception/config/perception.yaml`.
+* Seated offsets (`OBJECTS` in `push_fsm.py`): if the object sits at a different distance
+  from the robot than predicted, adjust `seated`.
+* Push speed: lower `push_speed` if spheres roll ahead of the plough.
+
+**Limitations**
+
+* Obstacle avoidance uses only the lidar stop. The grey cylinders are not mapped, so a
+  route through them ends in BLOCKED and the operator takes over.
+* Wheel odometry drifts slowly. Re-observing the bay before the final push limits the
+  effect, but long missions accumulate error.
+* Delivery order matters (large sphere first), and blocked push paths are reported, not
+  solved.
+* Lookout points assume the 8 m arena described in the brief.
+
+---
+
+## 10. Repository layout and git workflow
+
+```
+pde4430_interfaces/   custom messages
+pde4430_robot/        urdf/, config/bridge.yaml, launch/sim.launch.py
+pde4430_tools/        teleop, safety, scan monitor, strip detector, RViz config, tests
+pde4430_perception/   camera model, object/strip localisation, object_detector, tests
+pde4430_autonomy/     world model, controllers, push state machine, nodes, tests
+integration_test/     fake-rclpy closed-loop test
+docs/                 figures (make_figures.py regenerates them), video plan
+```
+
+Development used feature branches merged with `--no-ff`, so the history shows each strand
+of work: `feature/perception` (camera localisation) and `feature/autonomy` (world model
+and state machine), alongside work on `main` for the robot and tools. See `git log --graph`.
