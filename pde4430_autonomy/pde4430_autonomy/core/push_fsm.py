@@ -1,0 +1,462 @@
+"""Push state machine: deliver one object into the bay using odometry and the world model.
+
+Strategy
+--------
+The opening is 1.0 m wide and the large sphere is 0.6 m across, so an object must
+enter almost straight. The robot therefore pushes in at most two straight "legs":
+
+    leg 1: object -> stage point 0.9 m in front of the opening (skipped if the object
+           is already in the corridor in front of the opening)
+    leg 2: stage point -> the object's slot inside the bay, along the bay normal
+
+Each object has its own slot so all three fit in the 1.0 x 1.2 m bay: the large
+sphere at the back centre, the small sphere and cylinder side by side in front of it.
+Deliver the large sphere first so the others do not block its way in.
+
+For each leg the robot drives to a pre-push pose behind the object (going around it if
+needed), turns to face along the push line, checks that the object is still where it
+was planned (replans if not), then pushes along the line with cross-track correction,
+and backs off. Straight legs mean few corrections, and corrections are the brief's
+efficiency measure.
+
+The camera cannot see past the large sphere while pushing it, so pushing is driven
+by odometry along a line planned beforehand, not by visual servoing. After a leg the
+object's position is predicted from the plough geometry until a fresh camera
+observation replaces it.
+
+States
+------
+IDLE -> PLAN -> APPROACH -> ALIGN -> PUSH -> BACK_OFF -> (next leg: APPROACH) -> DONE
+         ^  |                  |        |
+         |  +-> SEARCH (rotate | until object and bay are known)
+         +---------------------+--------+ (replan if the estimate moved / object slipped)
+APPROACH -> BLOCKED if the lidar sees an obstacle ahead (operator takes over).
+SEARCH: spin one full turn; if the object or bay is still unknown, drive to the next
+lookout point and spin again. FAILED when all lookout points are used up.
+"""
+
+from dataclasses import dataclass, field
+from enum import Enum
+import math
+
+from .controllers import drive_to, follow_line, rotate_to
+from .geometry import cross, dist, dot, point_segment_distance, unit, world_to_local, wrap
+
+
+class State(str, Enum):
+    IDLE = 'IDLE'
+    SEARCH = 'SEARCH'
+    PLAN = 'PLAN'
+    APPROACH = 'APPROACH'
+    ALIGN = 'ALIGN'
+    PUSH = 'PUSH'
+    BACK_OFF = 'BACK_OFF'
+    DONE = 'DONE'
+    BLOCKED = 'BLOCKED'
+    FAILED = 'FAILED'
+
+
+@dataclass
+class ObjectSpec:
+    radius: float
+    seated: float   # distance from base_footprint to object centre when it sits in the plough
+
+
+# Seated offsets follow from the plough geometry: small objects rest against the back
+# plate (0.15 m + r); the large sphere rests on the arm tips (~0.45 m).
+OBJECTS = {
+    'large_sphere': ObjectSpec(radius=0.30, seated=0.45),
+    'small_sphere': ObjectSpec(radius=0.10, seated=0.25),
+    'cylinder': ObjectSpec(radius=0.10, seated=0.25),
+}
+
+
+@dataclass
+class Params:
+    approach_speed: float = 0.20    # m/s, driving to pre-push poses
+    push_speed: float = 0.12        # m/s, slow pushes keep objects seated
+    w_max: float = 0.8              # rad/s
+    standoff: float = 0.25          # gap between plough and object at the pre-push pose
+    clearance: float = 0.45         # min distance from object centre (minus radius) when going around it
+    # Goal slot per object: (depth past the strip centre, sideways offset along the strip).
+    # Bay interior is 1.0 m wide and 1.2 m deep.
+    slots: dict = field(default_factory=lambda: {
+        'large_sphere': (0.82, 0.0),     # occupies depth 0.52-1.12 (back wall at 1.20)
+        'small_sphere': (0.25, -0.22),   # front row, one side: depth 0.15-0.35
+        'cylinder': (0.25, 0.22),        # front row, other side
+    })
+    stage_distance: float = 0.9     # stage point: this far in front of the strip
+    corridor: float = 0.08          # max sideways offset from the bay centre line to push straight in
+    opening_half_width: float = 0.5
+    replan_distance: float = 0.15   # replan if the object estimate moved more than this
+    max_replans: int = 4
+    obstacle_stop: float = 0.35     # lidar front distance that blocks APPROACH
+    push_front_stop: float = 0.15   # lidar front distance that blocks PUSH (wall contact)
+    back_off: float = 0.4           # m reversed after each leg
+    search_speed: float = 0.4       # rad/s
+    search_turns: float = 1.0       # full turns at each search spot
+    # Lookout points (odom frame, i.e. relative to the start pose: x forward, y left).
+    # Defaults spread over the 8 m arena: 1.7 m ahead, and 3.2 m ahead / 1.8 m to each side.
+    lookouts: tuple = ((1.7, 0.0), (3.2, 1.8), (3.2, -1.8))
+    plough_half_width: float = 0.234  # swept half-width of the plough when pushing
+    slip_lateral: float = 0.15      # object sideways offset in the plough that counts as slipping
+    fresh_time: float = 0.5         # s, an observation younger than this is "current"
+
+
+@dataclass
+class Leg:
+    obj_start: tuple
+    obj_end: tuple
+    u: tuple              # unit push direction
+    heading: float        # robot heading while pushing
+    prepush: tuple        # robot position to start the push from
+    push_end: tuple       # robot position when the object reaches obj_end
+
+
+@dataclass
+class Snapshot:
+    """Everything the state machine needs for one step."""
+    t: float
+    pose: tuple                       # (x, y, theta) in odom
+    objects: dict = field(default_factory=dict)   # label -> object with x, y, last_seen
+    bay: object = None                # world_model.Bay or None
+    front_min: float = math.inf       # lidar front sector distance
+
+
+def detour(path, start, obstacles, max_inserts: int = 6):
+    """Insert waypoints so no path segment passes closer than each obstacle's keep-out radius.
+
+    path: list of waypoints (the robot drives start -> path[0] -> path[1] ...)
+    obstacles: list of ((x, y), keep) circles to stay out of.
+    Each offending segment gets a waypoint beside the obstacle, on the side the segment
+    already passes, and the check is repeated.
+    """
+    path = list(path)
+    for _ in range(max_inserts):
+        changed = False
+        prev = start
+        for i, wp in enumerate(path):
+            for centre, keep in obstacles:
+                if point_segment_distance(centre, prev, wp) < keep:
+                    d = unit(wp[0] - prev[0], wp[1] - prev[1])
+                    s = (-d[1], d[0])
+                    side = 1.0 if cross(d, (centre[0] - prev[0], centre[1] - prev[1])) < 0 else -1.0
+                    off = keep + 0.1
+                    path.insert(i, (centre[0] + s[0] * side * off, centre[1] + s[1] * side * off))
+                    changed = True
+                    break
+            if changed:
+                break
+            prev = wp
+        if not changed:
+            break
+    return path
+
+
+class PushStateMachine:
+    """Plans and executes pushes of one target object into the bay."""
+
+    def __init__(self, params: Params = None):
+        self.p = params or Params()
+        self.state = State.IDLE
+        self.message = 'idle'
+        self.target = None
+        self.legs = []
+        self.leg_i = 0
+        self.waypoints = []
+        self.wp_i = 0
+        self.replans = 0
+        self.corrections = 0
+        # Where the robot left each object it pushed: label -> (x, y, time). Kept across
+        # targets, because the camera often cannot re-observe an object after pushing it.
+        self.predictions = getattr(self, 'predictions', {})
+        self._push_start_t = 0.0
+        self._back_start = None
+        self._replan_after_backoff = False
+        self._search_turned = 0.0
+        self._last_theta = None
+        self._lookout_i = 0
+        self._travelling = False
+
+    # ------------------------------------------------------------------ control
+    def start(self, label: str) -> None:
+        if label not in OBJECTS:
+            self._set(State.FAILED, f'unknown target {label!r}')
+            return
+        self.__init__(self.p)
+        self.target = label
+        self._set(State.PLAN, f'target {label}')
+
+    def stop(self) -> None:
+        self._set(State.IDLE, 'stopped')
+
+    @property
+    def active(self) -> bool:
+        return self.state not in (State.IDLE, State.DONE, State.BLOCKED, State.FAILED)
+
+    def _set(self, state: State, message: str) -> None:
+        self.state = state
+        self.message = message
+
+    # ------------------------------------------------------------------ planning
+    def position(self, label: str, snap: Snapshot):
+        """Best position of an object: an observation newer than our last push of it,
+        otherwise where we predicted we left it, otherwise None."""
+        tr = snap.objects.get(label)
+        pred = self.predictions.get(label)
+        if pred is not None and (tr is None or tr.last_seen <= pred[2] + 1.0):
+            return pred[0], pred[1]
+        if tr is not None:
+            return tr.x, tr.y
+        return None
+
+    def object_estimate(self, snap: Snapshot):
+        """Best estimate of the target's position."""
+        return self.position(self.target, snap)
+
+    def delivered(self, obj, bay) -> bool:
+        """True if the whole object is past the inner edge of the strip and between the walls."""
+        spec = OBJECTS[self.target]
+        rel = (obj[0] - bay.cx, obj[1] - bay.cy)
+        depth = dot(rel, (bay.nx, bay.ny))
+        lateral = dot(rel, bay.axis)
+        return depth - spec.radius >= 0.05 and abs(lateral) <= self.p.opening_half_width - spec.radius
+
+    def _make_leg(self, start, end) -> Leg:
+        spec = OBJECTS[self.target]
+        u = unit(end[0] - start[0], end[1] - start[1])
+        back = spec.seated + self.p.standoff
+        return Leg(obj_start=tuple(start), obj_end=tuple(end), u=u,
+                   heading=math.atan2(u[1], u[0]),
+                   prepush=(start[0] - u[0] * back, start[1] - u[1] * back),
+                   push_end=(end[0] - u[0] * spec.seated, end[1] - u[1] * spec.seated))
+
+    def slot_point(self, bay, depth: float):
+        """Point at `depth` along the bay normal, on this object's slot line."""
+        lateral = self.p.slots[self.target][1]
+        x, y = bay.point(depth)
+        ax, ay = bay.axis
+        return x + ax * lateral, y + ay * lateral
+
+    def plan_legs(self, obj, bay):
+        """One straight leg if the object is already lined up with its slot, else two."""
+        goal = self.slot_point(bay, self.p.slots[self.target][0])
+        stage = self.slot_point(bay, -self.p.stage_distance)
+        rel = (obj[0] - bay.cx, obj[1] - bay.cy)
+        depth = dot(rel, (bay.nx, bay.ny))
+        lateral = dot(rel, bay.axis) - self.p.slots[self.target][1]
+        in_corridor = abs(lateral) <= self.p.corridor and depth <= -self.p.stage_distance * 0.5
+        if in_corridor:
+            return [self._make_leg(obj, goal)]
+        return [self._make_leg(obj, stage), self._make_leg(stage, goal)]
+
+    def push_path_blocker(self, snap: Snapshot):
+        """Label of a known non-target object the plough would sweep up on the planned legs."""
+        half = max(self.p.plough_half_width, OBJECTS[self.target].radius)
+        for label in OBJECTS:
+            pos = self.position(label, snap) if label != self.target else None
+            if pos is None:
+                continue
+            reach = half + OBJECTS[label].radius
+            for leg in self.legs:
+                if point_segment_distance(pos, leg.obj_start, leg.obj_end) < reach:
+                    return label
+        return None
+
+    def _approach_waypoints(self, robot_xy, leg: Leg):
+        """Route to the pre-push pose that does not drive through the object."""
+        spec = OBJECTS[self.target]
+        obj, u = leg.obj_start, leg.u
+        keep = spec.radius + self.p.clearance
+        if point_segment_distance(obj, robot_xy, leg.prepush) >= keep:
+            return [leg.prepush]
+        s = (-u[1], u[0])                                # left of the push direction
+        side = 1.0 if cross(u, (robot_xy[0] - obj[0], robot_xy[1] - obj[1])) >= 0 else -1.0
+        off = keep + 0.1
+        back = spec.seated + self.p.standoff
+        w_side = (obj[0] + s[0] * side * off, obj[1] + s[1] * side * off)
+        w_behind = (w_side[0] - u[0] * back, w_side[1] - u[1] * back)
+        if point_segment_distance(obj, robot_xy, w_behind) >= keep:
+            return [w_behind, leg.prepush]
+        return [w_side, w_behind, leg.prepush]
+
+    def _other_objects(self, snap: Snapshot):
+        """Known non-target objects as keep-out circles."""
+        out = []
+        for label in OBJECTS:
+            pos = self.position(label, snap) if label != self.target else None
+            if pos is not None:
+                out.append((pos, OBJECTS[label].radius + self.p.clearance))
+        return out
+
+    def _start_leg(self, snap: Snapshot) -> None:
+        leg = self.legs[self.leg_i]
+        robot = snap.pose[:2]
+        self.waypoints = detour(self._approach_waypoints(robot, leg), robot,
+                                self._other_objects(snap))
+        self.wp_i = 0
+        self._set(State.APPROACH, f'leg {self.leg_i + 1}/{len(self.legs)}: to pre-push pose')
+
+    # ------------------------------------------------------------------ main step
+    def step(self, snap: Snapshot):
+        """Advance the state machine and return the velocity command (v, w)."""
+        handler = {
+            State.SEARCH: self._search, State.PLAN: self._plan, State.APPROACH: self._approach,
+            State.ALIGN: self._align, State.PUSH: self._push, State.BACK_OFF: self._back_off,
+        }.get(self.state)
+        if handler is None:
+            return 0.0, 0.0
+        return handler(snap)
+
+    def _search(self, snap):
+        if self.object_estimate(snap) is not None and snap.bay is not None:
+            self._set(State.PLAN, 'found object and bay')
+            return 0.0, 0.0
+        missing = 'bay strip' if snap.bay is None else self.target
+
+        if self._travelling:
+            if not self.waypoints:
+                self.waypoints = detour([self.p.lookouts[self._lookout_i]], snap.pose[:2],
+                                        self._other_objects(snap))
+                self.wp_i = 0
+            blocked = snap.front_min < self.p.obstacle_stop
+            v, w, done = drive_to(snap.pose, self.waypoints[self.wp_i], self.p.approach_speed,
+                                  self.p.w_max, tol=0.1)
+            if done and self.wp_i + 1 < len(self.waypoints):
+                self.wp_i += 1
+                return v, w
+            if done or blocked:
+                self.waypoints = []
+                # Spin here (or where the obstacle stopped us), then try the next lookout.
+                self._travelling = False
+                self._lookout_i += 1
+                self._search_turned, self._last_theta = 0.0, None
+                self.message = f'searching for {missing}: spinning'
+                return 0.0, 0.0
+            return v, w
+
+        th = snap.pose[2]
+        if self._last_theta is not None:
+            self._search_turned += abs(wrap(th - self._last_theta))
+        self._last_theta = th
+        if self._search_turned > self.p.search_turns * 2 * math.pi:
+            if self._lookout_i >= len(self.p.lookouts):
+                self._set(State.FAILED, f'search gave up: {missing} not seen')
+                return 0.0, 0.0
+            self._travelling = True
+            self.waypoints = []
+            self.message = f'searching for {missing}: going to lookout {self._lookout_i + 1}'
+            return 0.0, 0.0
+        return 0.0, self.p.search_speed
+
+    def _plan(self, snap):
+        obj = self.object_estimate(snap)
+        if obj is None or snap.bay is None:
+            self._search_turned, self._last_theta = 0.0, None
+            self._set(State.SEARCH, 'looking for ' + ('bay strip' if snap.bay is None else self.target))
+            return 0.0, 0.0
+        if self.delivered(obj, snap.bay):
+            self._set(State.DONE, f'{self.target} is in the bay')
+            return 0.0, 0.0
+        self.legs = self.plan_legs(obj, snap.bay)
+        blocker = self.push_path_blocker(snap)
+        if blocker is not None:
+            self._set(State.FAILED, f'push path blocked by {blocker}: deliver or move it first')
+            return 0.0, 0.0
+        self.leg_i = 0
+        self._start_leg(snap)
+        return 0.0, 0.0
+
+    def _route_clear(self, snap: Snapshot) -> bool:
+        """False if a known non-target object now lies on the remaining route."""
+        prev = snap.pose[:2]
+        for wp in self.waypoints[self.wp_i:]:
+            for centre, keep in self._other_objects(snap):
+                if point_segment_distance(centre, prev, wp) < keep:
+                    return False
+            prev = wp
+        return True
+
+    def _approach(self, snap):
+        if snap.front_min < self.p.obstacle_stop:
+            self._set(State.BLOCKED, f'obstacle {snap.front_min:.2f} m ahead: take over manually')
+            return 0.0, 0.0
+        if not self._route_clear(snap):
+            # Something newly seen is in the way: re-route around it from here.
+            self._start_leg(snap)
+            if not self._route_clear(snap):
+                self._set(State.BLOCKED, 'no clear route to the pre-push pose: take over manually')
+                return 0.0, 0.0
+            self.message = f'leg {self.leg_i + 1}: re-routing around an object'
+        last = self.wp_i == len(self.waypoints) - 1
+        v, w, done = drive_to(snap.pose, self.waypoints[self.wp_i], self.p.approach_speed,
+                              self.p.w_max, tol=0.03 if last else 0.08)
+        if done:
+            self.wp_i += 1
+            if self.wp_i >= len(self.waypoints):
+                self._set(State.ALIGN, f'leg {self.leg_i + 1}: aligning')
+        return v, w
+
+    def _align(self, snap):
+        leg = self.legs[self.leg_i]
+        w, done = rotate_to(snap.pose[2], leg.heading, w_max=self.p.w_max * 0.6)
+        if not done:
+            return 0.0, w
+        obj = self.object_estimate(snap)
+        if (obj is not None and dist(obj, leg.obj_start) > self.p.replan_distance
+                and self.replans < self.p.max_replans):
+            self.replans += 1
+            self.corrections += 1
+            self.predictions.pop(self.target, None)   # trust the newer observation
+            self._set(State.PLAN, f'object estimate moved {dist(obj, leg.obj_start):.2f} m: replanning')
+            return 0.0, 0.0
+        # Now facing along the push line, the camera can see what lies on the path.
+        blocker = self.push_path_blocker(snap)
+        if blocker is not None:
+            self._set(State.FAILED, f'push path blocked by {blocker}: deliver or move it first')
+            return 0.0, 0.0
+        self._push_start_t = snap.t
+        self._set(State.PUSH, f'leg {self.leg_i + 1}: pushing')
+        return 0.0, 0.0
+
+    def _push(self, snap):
+        leg = self.legs[self.leg_i]
+        if snap.front_min < self.p.push_front_stop:
+            self._set(State.BLOCKED, 'too close to a wall while pushing: take over manually')
+            return 0.0, 0.0
+        length = dot((leg.push_end[0] - leg.prepush[0], leg.push_end[1] - leg.prepush[1]), leg.u)
+        v, w, progress, _ = follow_line(snap.pose, leg.prepush, leg.u, self.p.push_speed)
+        remaining = length - progress
+        if remaining <= 0.0:
+            self.predictions[self.target] = (leg.obj_end[0], leg.obj_end[1], snap.t)
+            self._back_start = snap.pose[:2]
+            self._replan_after_backoff = False
+            self._set(State.BACK_OFF, f'leg {self.leg_i + 1} complete: backing off')
+            return 0.0, 0.0
+        v *= min(1.0, 0.3 + remaining / 0.2)    # ease off over the last 0.2 m
+
+        # Slip check: a fresh observation showing the object off to the side of the plough.
+        tr = snap.objects.get(self.target)
+        if tr is not None and tr.last_seen > self._push_start_t and snap.t - tr.last_seen < self.p.fresh_time:
+            lx, ly = world_to_local(snap.pose, tr.x, tr.y)
+            spec = OBJECTS[self.target]
+            if lx < spec.seated + 0.3 and abs(ly) > self.p.slip_lateral:
+                self.corrections += 1
+                self.predictions.pop(self.target, None)
+                self._back_start = snap.pose[:2]
+                self._replan_after_backoff = True
+                self._set(State.BACK_OFF, 'object slipped off the plough: backing off to replan')
+                return 0.0, 0.0
+        return v, w
+
+    def _back_off(self, snap):
+        if dist(snap.pose[:2], self._back_start) < self.p.back_off:
+            return -0.1, 0.0
+        if self._replan_after_backoff:
+            self._set(State.PLAN, 'replanning')
+        elif self.leg_i + 1 < len(self.legs):
+            self.leg_i += 1
+            self._start_leg(snap)
+        else:
+            self._set(State.DONE, f'{self.target} delivered (corrections: {self.corrections})')
+        return 0.0, 0.0
