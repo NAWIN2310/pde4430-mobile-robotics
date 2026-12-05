@@ -50,6 +50,30 @@ Visualization Manager:
         Reliability Policy: Reliable
         Durability Policy: Volatile
         Depth: 1
+    - Class: rviz_default_plugins/MarkerArray
+      Name: WorldModel
+      Enabled: true
+      Topic:
+        Value: /world_model/markers
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 5
+    - Class: rviz_default_plugins/MarkerArray
+      Name: AutonomyPlan
+      Enabled: true
+      Topic:
+        Value: /autonomy/plan
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 5
+    - Class: rviz_default_plugins/Image
+      Name: Detections
+      Enabled: false
+      Topic:
+        Value: /detections/debug_image
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 1
   Global Options:
     Fixed Frame: odom
     Background Color: 48; 48; 48
