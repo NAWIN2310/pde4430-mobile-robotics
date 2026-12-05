@@ -21,7 +21,7 @@ Visualization Manager:
         Depth: 1
     - Class: rviz_default_plugins/TF
       Name: TF
-      Enabled: false
+      Enabled: true
     - Class: rviz_default_plugins/LaserScan
       Name: LaserScan
       Enabled: true
@@ -51,7 +51,7 @@ Visualization Manager:
         Durability Policy: Volatile
         Depth: 1
   Global Options:
-    Fixed Frame: base_link
+    Fixed Frame: odom
     Background Color: 48; 48; 48
     Frame Rate: 30
   Tools:

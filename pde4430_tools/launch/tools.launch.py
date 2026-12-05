@@ -1,6 +1,6 @@
 """Launch the support nodes: safety filter, scan monitor, strip detector and (optionally) RViz.
 
-Start Gazebo + your robot first, then:
+Normally started by `ros2 launch pde4430_robot sim.launch.py`. Standalone:
     ros2 launch pde4430_tools tools.launch.py
 and, in a second terminal (needs keyboard input):
     ros2 run pde4430_tools teleop_keyboard
@@ -27,10 +27,6 @@ def generate_launch_description():
         DeclareLaunchArgument('params_file', default_value=os.path.join(share, 'config', 'tools.yaml')),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument('use_rviz', default_value='true'),
-        DeclareLaunchArgument('start_bridge', default_value='false',
-                              description='Start ros_gz_bridge with config/gz_bridge.yaml'),
-        DeclareLaunchArgument('bridge_config',
-                              default_value=os.path.join(share, 'config', 'gz_bridge.yaml')),
         DeclareLaunchArgument('scan_topic', default_value='/scan'),
         DeclareLaunchArgument('image_topic', default_value='/camera/image_raw'),
         DeclareLaunchArgument('cmd_vel_topic', default_value='/cmd_vel',
@@ -55,13 +51,6 @@ def generate_launch_description():
         remappings=[('image', LaunchConfiguration('image_topic'))],
         output='screen',
     )
-    # Optional Gazebo Harmonic <-> ROS bridge (only if your robot launch doesn't start one).
-    bridge = Node(
-        package='ros_gz_bridge', executable='parameter_bridge', name='gz_bridge',
-        parameters=[{'config_file': LaunchConfiguration('bridge_config')}, use_sim_time],
-        condition=IfCondition(LaunchConfiguration('start_bridge')),
-        output='screen',
-    )
     rviz = Node(
         package='rviz2', executable='rviz2', name='rviz2',
         arguments=['-d', os.path.join(share, 'rviz', 'tools.rviz')],
@@ -69,4 +58,4 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration('use_rviz')),
     )
 
-    return LaunchDescription(args + [bridge, safety, scan_monitor, strip_detector, rviz])
+    return LaunchDescription(args + [safety, scan_monitor, strip_detector, rviz])
