@@ -56,7 +56,7 @@ class PushControllerNode(Node):
         self.declare_parameter('rate', 20.0)
         self.declare_parameter('scan_timeout', 1.0)
 
-        self.fsm = PushStateMachine(self._params())
+        self.fsm = PushStateMachine(self._fsm_params())
         self.enabled = False
         self.target = 'large_sphere'
         self.pose = None
@@ -76,7 +76,7 @@ class PushControllerNode(Node):
         self.create_timer(1.0 / self.get_parameter('rate').value, self._tick)
         self.get_logger().info('push_controller ready (disabled)')
 
-    def _params(self) -> Params:
+    def _fsm_params(self) -> Params:
         p = Params()
         for name in _NUMERIC:
             setattr(p, name, type(getattr(p, name))(self.get_parameter(name).value))
@@ -107,7 +107,7 @@ class PushControllerNode(Node):
             if self.pose is None:
                 self.get_logger().warn('no odometry yet: cannot enable autonomy')
                 return
-            self.fsm.p = self._params()
+            self.fsm.p = self._fsm_params()
             self.fsm.start(self.target)
             self.get_logger().info(f'autonomy ON, target {self.target}')
         elif not msg.data and self.enabled:
