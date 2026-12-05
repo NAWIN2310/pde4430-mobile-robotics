@@ -212,7 +212,8 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
-        node.send_stop()
+        if rclpy.ok():
+            node.send_stop()   # after Ctrl+C ROS is already shut down; the safety watchdog stops the robot
         print('\nteleop stopped')
         node.destroy_node()
         if rclpy.ok():
