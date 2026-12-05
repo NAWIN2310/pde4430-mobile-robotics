@@ -119,7 +119,7 @@ class ObjectDetectorNode(Node):
                 cv2.drawContours(debug, [res.contour], -1, cfg['colour'], 2)
                 text = f'{label} ({est.x:.2f},{est.y:.2f}){"" if est.reliable else " ?"}'
                 cv2.putText(debug, text, res.centroid_px, cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-                            (255, 255, 255), 2)
+                            (0, 0, 0), 3)
                 cv2.putText(debug, text, res.centroid_px, cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                             cfg['colour'], 1)
 
