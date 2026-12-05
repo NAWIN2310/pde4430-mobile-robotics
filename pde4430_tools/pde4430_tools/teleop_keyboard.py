@@ -3,9 +3,15 @@
 Publishes:
     cmd_vel_in (geometry_msgs/Twist)  requested velocity, fed to cmd_vel_safety
     estop (std_msgs/Bool)             emergency stop latch
+    autonomy/enable (std_msgs/Bool)   start/stop the push_controller (key m)
+    autonomy/target (std_msgs/String) object to deliver (keys 1/2/3)
 Subscribes (for the status display only):
     scan_summary (pde4430_interfaces/ScanSummary)
     strip_detection (pde4430_interfaces/StripDetection)
+    autonomy/status (std_msgs/String)
+
+Any movement key while autonomy is running switches autonomy off: the operator
+always has the last word.
 
 Keys are "sticky": a key sets the requested motion until another key changes it.
 The command is re-published at a fixed rate so the safety node's watchdog stays
@@ -25,7 +31,7 @@ import tty
 import rclpy
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, String
 
 from pde4430_interfaces.msg import ScanSummary, StripDetection
 
@@ -36,6 +42,8 @@ PDE4430 teleop  ------------------------------------------
    z   x   c        q/e/z/c : arcs      s or SPACE : stop
    +/- : linear speed x1.1 / x0.9      ]/[ : angular speed x1.1 / x0.9
    p   : precision mode (30% speed)    b   : toggle E-STOP
+   1/2/3 : target large sphere / small sphere / cylinder
+   m   : start/stop autonomous delivery (any move key also stops it)
    CTRL-C : quit (robot stops)
 ----------------------------------------------------------
 """
@@ -46,6 +54,10 @@ MOVE_KEYS = {
     'q': (1, 1), 'e': (1, -1), 'z': (-1, -1), 'c': (-1, 1),
     's': (0, 0), ' ': (0, 0),
 }
+
+TARGET_KEYS = {'1': 'large_sphere', '2': 'small_sphere', '3': 'cylinder'}
+# First word of autonomy/status when the push_controller is not driving.
+INACTIVE_STATES = ('OFF', 'IDLE', 'DONE', 'BLOCKED', 'FAILED')
 
 
 class TeleopKeyboardNode(Node):
@@ -67,11 +79,16 @@ class TeleopKeyboardNode(Node):
 
         self.scan = None
         self.strip = None
+        self.autonomy_status = None
+        self.target = 'large_sphere'
 
         self.pub_cmd = self.create_publisher(Twist, 'cmd_vel_in', 10)
         self.pub_estop = self.create_publisher(Bool, 'estop', 10)
         self.create_subscription(ScanSummary, 'scan_summary', self._on_scan, 10)
         self.create_subscription(StripDetection, 'strip_detection', self._on_strip, 10)
+        self.pub_enable = self.create_publisher(Bool, 'autonomy/enable', 10)
+        self.pub_target = self.create_publisher(String, 'autonomy/target', 10)
+        self.create_subscription(String, 'autonomy/status', self._on_autonomy, 10)
         self.create_timer(1.0 / float(self.get_parameter('rate').value), self._tick)
 
     def _on_scan(self, msg):
@@ -80,11 +97,29 @@ class TeleopKeyboardNode(Node):
     def _on_strip(self, msg):
         self.strip = msg
 
+    def _on_autonomy(self, msg):
+        self.autonomy_status = msg.data
+
+    def autonomy_active(self) -> bool:
+        if not self.autonomy_status:
+            return False
+        return self.autonomy_status.split(' ', 1)[0] not in INACTIVE_STATES
+
     def handle_key(self, key: str) -> None:
         """Update requested motion from one key press."""
         with self.lock:
             if key in MOVE_KEYS:
                 self.direction = MOVE_KEYS[key]
+                if self.autonomy_active():
+                    self.pub_enable.publish(Bool(data=False))   # operator takes over
+            elif key in TARGET_KEYS:
+                self.target = TARGET_KEYS[key]
+                self.pub_target.publish(String(data=self.target))
+            elif key == 'm':
+                if not self.autonomy_active():
+                    self.direction = (0, 0)   # stop teleop so autonomy is not overridden
+                    self.pub_target.publish(String(data=self.target))
+                self.pub_enable.publish(Bool(data=not self.autonomy_active()))
             elif key == '+':
                 self.lin_speed *= 1.1
             elif key == '-':
@@ -131,8 +166,10 @@ class TeleopKeyboardNode(Node):
         else:
             strip_txt = 'strip: --'
         mode = 'E-STOP' if self.estop else ('PREC' if self.precision else 'norm')
+        auto_txt = (self.autonomy_status or 'autonomy: not running')[:48]
         line = (f'\r[{mode:6}] v {twist.linear.x:+.2f} w {twist.angular.z:+.2f} '
-                f'(max {self.lin_speed:.2f}/{self.ang_speed:.2f}) | {scan_txt} | {strip_txt}   ')
+                f'(max {self.lin_speed:.2f}/{self.ang_speed:.2f}) | {scan_txt} | {strip_txt} '
+                f'| {auto_txt}   ')
         sys.stdout.write(line)
         sys.stdout.flush()
 

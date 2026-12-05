@@ -28,3 +28,19 @@ def ramp(current: float, target: float, accel: float, decel: float, dt: float) -
     if abs(delta) <= max_step:
         return target
     return current + math.copysign(max_step, delta)
+
+
+def select_command(teleop, teleop_fresh: bool, auto, auto_fresh: bool):
+    """Choose which (v, w) request drives the robot.
+
+    Priority: a fresh, non-zero teleop command always wins (the operator can take over at
+    any time); otherwise a fresh autonomy command; otherwise a fresh teleop zero; otherwise
+    stop. Returns ((v, w), source) with source in {'teleop', 'auto', 'none'}.
+    """
+    if teleop_fresh and (teleop[0] != 0.0 or teleop[1] != 0.0):
+        return teleop, 'teleop'
+    if auto_fresh:
+        return auto, 'auto'
+    if teleop_fresh:
+        return teleop, 'teleop'
+    return (0.0, 0.0), 'none'

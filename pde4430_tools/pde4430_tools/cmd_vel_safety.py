@@ -1,9 +1,12 @@
 """cmd_vel_safety node: the only node allowed to drive the robot's wheels.
 
-Sits between any command source (teleop now, an autonomous controller later)
-and the drive plugin:
+Sits between the command sources and the drive plugin:
 
-    teleop_keyboard --cmd_vel_in--> cmd_vel_safety --cmd_vel--> Gazebo diff drive
+    teleop_keyboard --cmd_vel_in----+
+                                     +--> cmd_vel_safety --cmd_vel--> Gazebo diff drive
+    push_controller --cmd_vel_auto--+
+
+A non-zero teleop command always overrides autonomy, so the operator can take over.
 
 Safety features:
   * speed limits on linear and angular velocity
@@ -24,7 +27,7 @@ from rclpy.node import Node
 from std_msgs.msg import Bool
 
 from pde4430_interfaces.msg import ScanSummary
-from pde4430_tools.core.velocity_limits import clamp, ramp
+from pde4430_tools.core.velocity_limits import clamp, ramp, select_command
 
 
 class CmdVelSafetyNode(Node):
@@ -45,14 +48,18 @@ class CmdVelSafetyNode(Node):
         self.declare_parameter('front_stop_distance', 0.0)
 
         self.target = Twist()
+        self.auto = Twist()
         self.current_lin = 0.0
         self.current_ang = 0.0
         self.last_cmd_time = None
+        self.last_auto_time = None
+        self.source = 'none'
         self.estop = False
         self.front_min = math.inf
 
         self.pub = self.create_publisher(Twist, 'cmd_vel', 10)
         self.create_subscription(Twist, 'cmd_vel_in', self._on_cmd, 10)
+        self.create_subscription(Twist, 'cmd_vel_auto', self._on_auto, 10)
         self.create_subscription(Bool, 'estop', self._on_estop, 10)
         self.create_subscription(ScanSummary, 'scan_summary', self._on_summary, 10)
 
@@ -64,6 +71,10 @@ class CmdVelSafetyNode(Node):
         self.target = msg
         self.last_cmd_time = self.get_clock().now()
 
+    def _on_auto(self, msg: Twist):
+        self.auto = msg
+        self.last_auto_time = self.get_clock().now()
+
     def _on_estop(self, msg: Bool):
         if msg.data != self.estop:
             self.get_logger().warn('E-STOP ENGAGED' if msg.data else 'e-stop released')
@@ -72,10 +83,11 @@ class CmdVelSafetyNode(Node):
     def _on_summary(self, msg: ScanSummary):
         self.front_min = msg.front_min
 
-    def _command_fresh(self) -> bool:
-        if self.last_cmd_time is None:
+    def _fresh(self, stamp) -> bool:
+        """True if a command was received within command_timeout."""
+        if stamp is None:
             return False
-        age = (self.get_clock().now() - self.last_cmd_time).nanoseconds * 1e-9
+        age = (self.get_clock().now() - stamp).nanoseconds * 1e-9
         return age <= self.get_parameter('command_timeout').value
 
     def _front_scale(self) -> float:
@@ -95,13 +107,17 @@ class CmdVelSafetyNode(Node):
             self.pub.publish(Twist())
             return
 
-        if self._command_fresh():
-            tgt_lin = clamp(self.target.linear.x, gp('max_linear'))
-            tgt_ang = clamp(self.target.angular.z, gp('max_angular'))
-            if tgt_lin > 0.0:
-                tgt_lin *= self._front_scale()
-        else:
-            tgt_lin = tgt_ang = 0.0  # watchdog: no recent command -> stop
+        (req_lin, req_ang), source = select_command(
+            (self.target.linear.x, self.target.angular.z), self._fresh(self.last_cmd_time),
+            (self.auto.linear.x, self.auto.angular.z), self._fresh(self.last_auto_time))
+        if source != self.source:
+            self.get_logger().info(f'command source: {source}')
+            self.source = source
+        # source 'none' = watchdog: nothing recent from anyone -> (0, 0) -> ramp to a stop
+        tgt_lin = clamp(req_lin, gp('max_linear'))
+        tgt_ang = clamp(req_ang, gp('max_angular'))
+        if tgt_lin > 0.0:
+            tgt_lin *= self._front_scale()
 
         self.current_lin = ramp(self.current_lin, tgt_lin,
                                 gp('linear_accel'), gp('linear_decel'), self.dt)

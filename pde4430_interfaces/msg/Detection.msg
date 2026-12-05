@@ -12,3 +12,5 @@ float32 yaw            # strip only: direction of the strip's long axis (rad); w
 float32 range          # horizontal distance from the camera (detector only)
 float32 bearing        # horizontal bearing from the camera, rad, +ve left (detector only)
 float32 area_fraction  # fraction of the image covered by the blob (detector only)
+
+builtin_interfaces/Time last_seen   # world_model only: time of the last accepted observation

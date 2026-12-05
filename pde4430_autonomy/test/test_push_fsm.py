@@ -1,0 +1,157 @@
+"""End-to-end logic tests of the push state machine in the kinematic simulator."""
+
+import math
+import random
+
+import pytest
+
+from kinematic_sim import KinematicSim, in_bay, overlapping, world_params
+from pde4430_autonomy.core.push_fsm import PushStateMachine, State
+
+# Default object positions in the assessment_bay world (README of the world package).
+DEFAULT = {'large_sphere': (2.2, 0.0), 'small_sphere': (-2.2, -1.5), 'cylinder': (-2.5, 2.5)}
+
+
+@pytest.mark.parametrize('label', list(DEFAULT))
+def test_delivers_each_object_from_default_layout(label):
+    sim = KinematicSim(DEFAULT)
+    fsm = sim.run(PushStateMachine(world_params()), label)
+    assert fsm.state == State.DONE, fsm.message
+    assert in_bay(label, sim.objects[label]), sim.objects[label]
+    assert sim.body_hits == 0
+    assert sim.wall_hits == 0
+
+
+@pytest.mark.parametrize('label', list(DEFAULT))
+def test_delivers_with_noisy_detections(label):
+    sim = KinematicSim(DEFAULT, noise=0.03, seed=1)
+    fsm = sim.run(PushStateMachine(world_params()), label)
+    assert fsm.state == State.DONE, fsm.message
+    assert in_bay(label, sim.objects[label]), sim.objects[label]
+
+
+def test_object_already_lined_up_uses_one_leg():
+    sim = KinematicSim({'small_sphere': (-0.20, 0.0)})   # on its slot line (x = -0.22)
+    fsm = sim.run(PushStateMachine(world_params()), 'small_sphere')
+    assert fsm.state == State.DONE
+    assert len(fsm.legs) == 1
+    assert in_bay('small_sphere', sim.objects['small_sphere'])
+
+
+def test_random_layouts():
+    rng = random.Random(42)
+    failures = []
+    for i in range(15):
+        while True:
+            x, y = rng.uniform(-3.2, 3.2), rng.uniform(-1.8, 3.2)
+            if not (abs(x) < 1.3 and y > 1.0) and math.hypot(x, y + 2.6) > 1.0:
+                break
+        label = rng.choice(list(DEFAULT))
+        sim = KinematicSim({label: (x, y)}, noise=0.02, seed=i)
+        fsm = sim.run(PushStateMachine(world_params()), label)
+        if fsm.state != State.DONE or not in_bay(label, sim.objects[label]) or sim.body_hits:
+            failures.append((label, (round(x, 2), round(y, 2)), fsm.state, fsm.message))
+    assert not failures, failures
+
+
+def test_search_finds_object_behind_robot():
+    # Object behind the start pose: must rotate to find it.
+    sim = KinematicSim({'small_sphere': (0.5, -3.6)})
+    fsm = PushStateMachine(world_params())
+    fsm.start('small_sphere')
+    states = set()
+    for _ in range(2000):
+        sim.sense()
+        v, w = fsm.step(sim.snapshot())
+        states.add(fsm.state)
+        sim.move(v, w)
+        sim.t += 0.05
+        if fsm.state == State.APPROACH:
+            break
+    assert State.SEARCH in states and fsm.state == State.APPROACH
+
+
+def test_search_gives_up_when_nothing_found():
+    sim = KinematicSim({})          # no objects at all
+    fsm = sim.run(PushStateMachine(world_params()), 'cylinder', t_max=600)
+    assert fsm.state == State.FAILED
+    assert 'cylinder' in fsm.message or 'bay' in fsm.message
+
+
+def test_blocked_by_obstacle_during_approach():
+    class Blocked(KinematicSim):
+        def front_min(self):
+            return 0.2 if self.t > 3.0 else math.inf
+
+    sim = Blocked(DEFAULT)
+    fsm = sim.run(PushStateMachine(world_params()), 'large_sphere', t_max=60)
+    assert fsm.state == State.BLOCKED
+
+
+def test_unknown_target_fails():
+    fsm = PushStateMachine()
+    fsm.start('teapot')
+    assert fsm.state == State.FAILED
+
+
+def test_already_in_bay_is_done_immediately():
+    sim = KinematicSim({'cylinder': (0.0, 2.2)}, see_everything=True)
+    fsm = sim.run(PushStateMachine(world_params()), 'cylinder', t_max=5)
+    assert fsm.state == State.DONE
+    assert 'in the bay' in fsm.message
+
+
+@pytest.mark.parametrize('layout_seed', [None, 3, 11, 19, 29, 47, 53])
+def test_deliver_all_three_in_sequence(layout_seed):
+    """Deliver every object (large sphere first), without driving through the others."""
+    objects = random_layout(layout_seed)
+    sim = KinematicSim(objects, noise=0.02)
+    fsm = PushStateMachine(world_params())   # one instance, as in the push_controller node
+    for label in ('large_sphere', 'small_sphere', 'cylinder'):
+        sim.run(fsm, label, t_max=sim.t + 600)
+        assert fsm.state == State.DONE, (label, fsm.message)
+    assert all(in_bay(label, sim.objects[label]) for label in objects), sim.objects
+    assert not overlapping(sim.objects), sim.objects   # each object has its own slot
+    assert sim.body_hits == 0
+
+
+def test_refuses_to_plough_through_blocking_object():
+    """Known limitation: the small sphere sits on the large sphere's push path (seed 7).
+
+    The state machine stops with a clear message instead of pushing both at once;
+    the operator moves the blocker (teleop) and restarts.
+    """
+    sim = KinematicSim(random_layout(7), noise=0.02)
+    fsm = sim.run(PushStateMachine(world_params()), 'large_sphere', t_max=600)
+    assert fsm.state == State.FAILED
+    assert 'blocked by small_sphere' in fsm.message
+    assert sim.body_hits == 0
+
+
+@pytest.mark.parametrize('layout_seed', range(60, 90))
+def test_never_drives_through_objects(layout_seed):
+    """Whatever the outcome (delivered, blocked, failed), the robot never hits an object
+    with its body, never leaves objects overlapping, and never loops forever."""
+    sim = KinematicSim(random_layout(layout_seed), noise=0.02, seed=layout_seed)
+    fsm = PushStateMachine(world_params())
+    for label in ('large_sphere', 'small_sphere', 'cylinder'):
+        sim.run(fsm, label, t_max=sim.t + 900)
+        assert not fsm.active, (label, fsm.state, fsm.message)
+    assert sim.body_hits == 0
+    assert not overlapping(sim.objects)
+
+
+def random_layout(seed):
+    """Default layout, or three random object positions away from the bay, start and each other."""
+    objects = dict(DEFAULT)
+    if seed is None:
+        return objects
+    rng = random.Random(seed)
+    for label in objects:
+        while True:
+            x, y = rng.uniform(-3.2, 3.2), rng.uniform(-1.8, 3.2)
+            far = all(math.hypot(x - ox, y - oy) > 1.2 for ox, oy in objects.values())
+            if not (abs(x) < 1.3 and y > 1.0) and math.hypot(x, y + 2.6) > 1.0 and far:
+                objects[label] = (x, y)
+                break
+    return objects
