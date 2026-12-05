@@ -15,6 +15,7 @@
   <exec_depend>ros_gz_bridge</exec_depend>
   <exec_depend>assessment_bay</exec_depend>
   <exec_depend>pde4430_tools</exec_depend>
+  <exec_depend>pde4430_autonomy</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>
