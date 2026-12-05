@@ -1,0 +1,25 @@
+world_model:
+  ros__parameters:
+    alpha: 0.3          # weight of each new observation (exponential moving average)
+    jump_gate: 0.8      # m; bigger jumps need 3 agreeing observations (object really moved)
+    publish_rate: 5.0
+
+push_controller:
+  ros__parameters:
+    rate: 20.0
+    approach_speed: 0.20    # m/s
+    push_speed: 0.12        # m/s - slow pushes keep objects in the plough
+    w_max: 0.8              # rad/s
+    standoff: 0.25          # m between plough and object at the pre-push pose
+    clearance: 0.45         # m kept from other objects when driving around them
+    stage_distance: 0.9     # m in front of the strip where the final straight push starts
+    corridor: 0.08          # m; objects this close to their slot line are pushed straight in
+    obstacle_stop: 0.35     # m lidar front distance that stops APPROACH (grey obstacles, walls)
+    push_front_stop: 0.15   # m lidar front distance that stops PUSH
+    back_off: 0.4           # m reversed after each push leg
+    search_speed: 0.4       # rad/s
+    search_turns: 1.0       # full turns at each search spot
+    # Lookout points in the odom frame (start pose = origin, x forward, y left), flattened
+    # as [x1, y1, x2, y2, ...]. Spread over the 8 m arena.
+    lookouts: [1.7, 0.0, 3.2, 1.8, 3.2, -1.8]
+    scan_timeout: 1.0       # s without lidar data -> treated as blocked
