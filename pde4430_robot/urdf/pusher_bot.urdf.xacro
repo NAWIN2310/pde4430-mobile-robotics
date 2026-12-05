@@ -1,0 +1,355 @@
+<?xml version="1.0"?>
+<!--
+  pusher_bot: differential-drive robot with a V-shaped plough for the PDE4430 loading-bay task.
+
+  Frames (x forward, y left, z up):
+    base_footprint  on the ground, between the drive wheels (root, odometry child frame)
+    base_link       at wheel-axle height
+    plough          fixed V-plough at the front
+    lidar_link      2D lidar on a short mast, 0.43 m above ground (below the 0.5 m bay walls)
+    camera_link     camera on a rear pole, 0.58 m above ground, pitched 0.5 rad down
+    camera_optical_frame  ROS optical convention (z forward, x right, y down)
+
+  Footprint at spawn (base_footprint frame): x -0.170 .. +0.324, y -0.234 .. +0.234
+  => 0.494 m x 0.467 m, inside the 0.5 m x 0.5 m start pad.
+
+  Plough design:
+    * V opening (93 degrees) centres round objects so they cannot roll off sideways.
+    * Bottom edge 0.01 m above the floor so the 0.1 m small sphere cannot slip underneath.
+    * Top edge 0.16 m: low enough that the push on the 0.4 m cylinder acts well below its
+      centre of mass (no tipping), high enough to push the 0.3 m-radius sphere below its equator.
+    * Low friction faces so objects slide into the centre of the V.
+-->
+<robot name="pusher_bot" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <!-- ===================== Parameters ===================== -->
+  <xacro:property name="PI" value="3.14159265"/>
+
+  <xacro:property name="wheel_r" value="0.05"/>
+  <xacro:property name="wheel_w" value="0.03"/>
+  <xacro:property name="wheel_y" value="0.165"/>      <!-- wheel separation 0.33 m -->
+  <xacro:property name="wheel_m" value="0.3"/>
+
+  <xacro:property name="body_x" value="0.30"/>
+  <xacro:property name="body_y" value="0.28"/>
+  <xacro:property name="body_z" value="0.10"/>
+  <xacro:property name="body_cx" value="-0.02"/>      <!-- body centre, x (base_link) -->
+  <xacro:property name="body_cz" value="0.04"/>       <!-- body centre, z (base_link) -> 0.09 above ground -->
+  <xacro:property name="body_m" value="3.0"/>
+
+  <xacro:property name="caster_r" value="0.02"/>
+
+  <!-- Plough: back plate + two arms from (0.15, +/-0.05) to (0.32, +/-0.23) -->
+  <xacro:property name="plough_h" value="0.15"/>      <!-- 0.01 .. 0.16 m above ground -->
+  <xacro:property name="plough_cz" value="0.035"/>    <!-- centre z in base_link -->
+  <xacro:property name="plough_t" value="0.01"/>      <!-- plate thickness -->
+  <xacro:property name="arm_len" value="0.2476"/>     <!-- hypot(0.17, 0.18) -->
+  <xacro:property name="arm_yaw" value="0.8137"/>     <!-- atan2(0.18, 0.17) -->
+
+  <!-- ===================== Inertia macros ===================== -->
+  <xacro:macro name="box_inertial" params="m x y z *origin">
+    <inertial>
+      <xacro:insert_block name="origin"/>
+      <mass value="${m}"/>
+      <inertia ixx="${m*(y*y+z*z)/12}" ixy="0" ixz="0"
+               iyy="${m*(x*x+z*z)/12}" iyz="0" izz="${m*(x*x+y*y)/12}"/>
+    </inertial>
+  </xacro:macro>
+
+  <xacro:macro name="cylinder_inertial" params="m r l *origin">
+    <inertial>
+      <xacro:insert_block name="origin"/>
+      <mass value="${m}"/>
+      <inertia ixx="${m*(3*r*r+l*l)/12}" ixy="0" ixz="0"
+               iyy="${m*(3*r*r+l*l)/12}" iyz="0" izz="${m*r*r/2}"/>
+    </inertial>
+  </xacro:macro>
+
+  <!-- ===================== Materials ===================== -->
+  <material name="body_white"><color rgba="0.9 0.9 0.9 1"/></material>
+  <material name="plough_grey"><color rgba="0.25 0.25 0.28 1"/></material>
+  <material name="black"><color rgba="0.05 0.05 0.05 1"/></material>
+  <material name="sensor_dark"><color rgba="0.15 0.15 0.15 1"/></material>
+
+  <!-- ===================== Links ===================== -->
+  <link name="base_footprint"/>
+
+  <joint name="base_joint" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="base_link"/>
+    <origin xyz="0 0 ${wheel_r}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Chassis, with two frictionless ball casters as extra collisions -->
+  <link name="base_link">
+    <visual>
+      <origin xyz="${body_cx} 0 ${body_cz}"/>
+      <geometry><box size="${body_x} ${body_y} ${body_z}"/></geometry>
+      <material name="body_white"/>
+    </visual>
+    <collision>
+      <origin xyz="${body_cx} 0 ${body_cz}"/>
+      <geometry><box size="${body_x} ${body_y} ${body_z}"/></geometry>
+    </collision>
+    <visual>
+      <origin xyz="0.10 0 ${caster_r - wheel_r}"/>
+      <geometry><sphere radius="${caster_r}"/></geometry>
+      <material name="black"/>
+    </visual>
+    <collision>
+      <origin xyz="0.10 0 ${caster_r - wheel_r}"/>
+      <geometry><sphere radius="${caster_r}"/></geometry>
+    </collision>
+    <visual>
+      <origin xyz="-0.14 0 ${caster_r - wheel_r}"/>
+      <geometry><sphere radius="${caster_r}"/></geometry>
+      <material name="black"/>
+    </visual>
+    <collision>
+      <origin xyz="-0.14 0 ${caster_r - wheel_r}"/>
+      <geometry><sphere radius="${caster_r}"/></geometry>
+    </collision>
+    <xacro:box_inertial m="${body_m}" x="${body_x}" y="${body_y}" z="${body_z}">
+      <origin xyz="${body_cx} 0 ${body_cz}"/>
+    </xacro:box_inertial>
+  </link>
+
+  <!-- Drive wheels -->
+  <xacro:macro name="wheel" params="side reflect">
+    <link name="${side}_wheel">
+      <visual>
+        <origin rpy="${PI/2} 0 0"/>
+        <geometry><cylinder radius="${wheel_r}" length="${wheel_w}"/></geometry>
+        <material name="black"/>
+      </visual>
+      <collision>
+        <origin rpy="${PI/2} 0 0"/>
+        <geometry><cylinder radius="${wheel_r}" length="${wheel_w}"/></geometry>
+      </collision>
+      <xacro:cylinder_inertial m="${wheel_m}" r="${wheel_r}" l="${wheel_w}">
+        <origin rpy="${PI/2} 0 0"/>
+      </xacro:cylinder_inertial>
+    </link>
+    <joint name="${side}_wheel_joint" type="continuous">
+      <parent link="base_link"/>
+      <child link="${side}_wheel"/>
+      <origin xyz="0 ${reflect*wheel_y} 0"/>
+      <axis xyz="0 1 0"/>
+    </joint>
+  </xacro:macro>
+  <xacro:wheel side="left" reflect="1"/>
+  <xacro:wheel side="right" reflect="-1"/>
+
+  <!-- V-plough -->
+  <link name="plough">
+    <visual>
+      <origin xyz="0.145 0 ${plough_cz}"/>
+      <geometry><box size="${plough_t} 0.10 ${plough_h}"/></geometry>
+      <material name="plough_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0.145 0 ${plough_cz}"/>
+      <geometry><box size="${plough_t} 0.10 ${plough_h}"/></geometry>
+    </collision>
+    <visual>
+      <origin xyz="0.235 0.14 ${plough_cz}" rpy="0 0 ${arm_yaw}"/>
+      <geometry><box size="${arm_len} ${plough_t} ${plough_h}"/></geometry>
+      <material name="plough_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0.235 0.14 ${plough_cz}" rpy="0 0 ${arm_yaw}"/>
+      <geometry><box size="${arm_len} ${plough_t} ${plough_h}"/></geometry>
+    </collision>
+    <visual>
+      <origin xyz="0.235 -0.14 ${plough_cz}" rpy="0 0 ${-arm_yaw}"/>
+      <geometry><box size="${arm_len} ${plough_t} ${plough_h}"/></geometry>
+      <material name="plough_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0.235 -0.14 ${plough_cz}" rpy="0 0 ${-arm_yaw}"/>
+      <geometry><box size="${arm_len} ${plough_t} ${plough_h}"/></geometry>
+    </collision>
+    <xacro:box_inertial m="0.5" x="0.18" y="0.46" z="${plough_h}">
+      <origin xyz="0.23 0 ${plough_cz}"/>
+    </xacro:box_inertial>
+  </link>
+  <joint name="plough_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="plough"/>
+    <origin xyz="0 0 0"/>
+  </joint>
+
+  <!-- Lidar mast (0.14 .. 0.41 m above ground) and lidar -->
+  <link name="lidar_mast">
+    <visual>
+      <geometry><cylinder radius="0.012" length="0.27"/></geometry>
+      <material name="sensor_dark"/>
+    </visual>
+    <collision>
+      <geometry><cylinder radius="0.012" length="0.27"/></geometry>
+    </collision>
+    <xacro:cylinder_inertial m="0.08" r="0.012" l="0.27">
+      <origin xyz="0 0 0"/>
+    </xacro:cylinder_inertial>
+  </link>
+  <joint name="lidar_mast_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="lidar_mast"/>
+    <origin xyz="-0.10 0 ${0.275 - wheel_r}"/>
+  </joint>
+
+  <link name="lidar_link">
+    <visual>
+      <geometry><cylinder radius="0.035" length="0.04"/></geometry>
+      <material name="sensor_dark"/>
+    </visual>
+    <collision>
+      <geometry><cylinder radius="0.035" length="0.04"/></geometry>
+    </collision>
+    <xacro:cylinder_inertial m="0.15" r="0.035" l="0.04">
+      <origin xyz="0 0 0"/>
+    </xacro:cylinder_inertial>
+  </link>
+  <joint name="lidar_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="lidar_link"/>
+    <origin xyz="-0.10 0 ${0.43 - wheel_r}"/>
+  </joint>
+
+  <!-- Camera pole (0.14 .. 0.58 m) at the rear, and the camera -->
+  <link name="camera_pole">
+    <visual>
+      <geometry><cylinder radius="0.01" length="0.44"/></geometry>
+      <material name="sensor_dark"/>
+    </visual>
+    <collision>
+      <geometry><cylinder radius="0.01" length="0.44"/></geometry>
+    </collision>
+    <xacro:cylinder_inertial m="0.05" r="0.01" l="0.44">
+      <origin xyz="0 0 0"/>
+    </xacro:cylinder_inertial>
+  </link>
+  <joint name="camera_pole_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_pole"/>
+    <origin xyz="-0.155 0 ${0.36 - wheel_r}"/>
+  </joint>
+
+  <link name="camera_link">
+    <visual>
+      <geometry><box size="0.03 0.06 0.03"/></geometry>
+      <material name="sensor_dark"/>
+    </visual>
+    <collision>
+      <geometry><box size="0.03 0.06 0.03"/></geometry>
+    </collision>
+    <xacro:box_inertial m="0.05" x="0.03" y="0.06" z="0.03">
+      <origin xyz="0 0 0"/>
+    </xacro:box_inertial>
+  </link>
+  <joint name="camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_link"/>
+    <!-- 0.58 m above ground, pitched 0.5 rad (29 deg) down to see the floor ahead of the plough -->
+    <origin xyz="-0.135 0 ${0.58 - wheel_r}" rpy="0 0.5 0"/>
+  </joint>
+
+  <link name="camera_optical_frame"/>
+  <joint name="camera_optical_joint" type="fixed">
+    <parent link="camera_link"/>
+    <child link="camera_optical_frame"/>
+    <origin xyz="0 0 0" rpy="${-PI/2} 0 ${-PI/2}"/>
+  </joint>
+
+  <!-- ===================== Gazebo (Harmonic) ===================== -->
+
+  <!-- Keep the plough as its own link so its friction setting applies -->
+  <gazebo reference="plough_joint">
+    <preserveFixedJoint>true</preserveFixedJoint>
+  </gazebo>
+
+  <gazebo reference="left_wheel"><mu1>1.0</mu1><mu2>1.0</mu2></gazebo>
+  <gazebo reference="right_wheel"><mu1>1.0</mu1><mu2>1.0</mu2></gazebo>
+  <!-- Chassis collisions include the casters: frictionless so they slide -->
+  <gazebo reference="base_link"><mu1>0.0</mu1><mu2>0.0</mu2></gazebo>
+  <!-- Low friction lets objects slide into the centre of the V -->
+  <gazebo reference="plough"><mu1>0.2</mu1><mu2>0.2</mu2></gazebo>
+
+  <gazebo>
+    <plugin filename="gz-sim-diff-drive-system" name="gz::sim::systems::DiffDrive">
+      <left_joint>left_wheel_joint</left_joint>
+      <right_joint>right_wheel_joint</right_joint>
+      <wheel_separation>${2*wheel_y}</wheel_separation>
+      <wheel_radius>${wheel_r}</wheel_radius>
+      <topic>/cmd_vel</topic>
+      <odom_topic>/odom</odom_topic>
+      <tf_topic>/tf</tf_topic>
+      <frame_id>odom</frame_id>
+      <child_frame_id>base_footprint</child_frame_id>
+      <odom_publish_frequency>30</odom_publish_frequency>
+    </plugin>
+    <plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher">
+      <topic>/joint_states</topic>
+    </plugin>
+  </gazebo>
+
+  <gazebo reference="lidar_link">
+    <sensor name="lidar" type="gpu_lidar">
+      <gz_frame_id>lidar_link</gz_frame_id>
+      <topic>/scan</topic>
+      <update_rate>10</update_rate>
+      <always_on>true</always_on>
+      <visualize>true</visualize>
+      <lidar>
+        <scan>
+          <horizontal>
+            <!-- +/-166 deg: the rear 28 deg are hidden by the camera pole -->
+            <samples>333</samples>
+            <resolution>1</resolution>
+            <min_angle>-2.9</min_angle>
+            <max_angle>2.9</max_angle>
+          </horizontal>
+          <vertical>
+            <samples>1</samples>
+            <resolution>1</resolution>
+            <min_angle>0</min_angle>
+            <max_angle>0</max_angle>
+          </vertical>
+        </scan>
+        <range>
+          <min>0.08</min>
+          <max>8.0</max>
+          <resolution>0.01</resolution>
+        </range>
+        <noise>
+          <type>gaussian</type>
+          <mean>0.0</mean>
+          <stddev>0.01</stddev>
+        </noise>
+      </lidar>
+    </sensor>
+  </gazebo>
+
+  <gazebo reference="camera_link">
+    <sensor name="camera" type="camera">
+      <gz_frame_id>camera_optical_frame</gz_frame_id>
+      <topic>/camera/image_raw</topic>
+      <update_rate>15</update_rate>
+      <always_on>true</always_on>
+      <camera>
+        <camera_info_topic>/camera/camera_info</camera_info_topic>
+        <horizontal_fov>1.2</horizontal_fov>
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>R8G8B8</format>
+        </image>
+        <clip>
+          <near>0.05</near>
+          <far>15</far>
+        </clip>
+      </camera>
+    </sensor>
+  </gazebo>
+
+</robot>
