@@ -38,3 +38,11 @@ def test_ramp_reaches_target_exactly():
 
 def test_ramp_zero_dt_noop():
     assert ramp(0.1, 0.3, 0.4, 0.8, 0.0) == 0.1
+
+
+def test_select_command_priorities():
+    from pde4430_tools.core.velocity_limits import select_command
+    assert select_command((0.1, 0.0), True, (0.2, 0.3), True) == ((0.1, 0.0), 'teleop')
+    assert select_command((0.0, 0.0), True, (0.2, 0.3), True) == ((0.2, 0.3), 'auto')
+    assert select_command((0.0, 0.0), True, (0.2, 0.3), False) == ((0.0, 0.0), 'teleop')
+    assert select_command((0.1, 0.0), False, (0.2, 0.3), False) == ((0.0, 0.0), 'none')
