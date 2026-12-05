@@ -9,6 +9,8 @@ find_package(std_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/StripDetection.msg"
   "msg/ScanSummary.msg"
+  "msg/Detection.msg"
+  "msg/DetectionArray.msg"
   DEPENDENCIES std_msgs
 )
 
