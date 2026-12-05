@@ -1,0 +1,39 @@
+# Parameters for the pde4430_tools nodes. Edit here, or tune live with rqt_reconfigure.
+
+cmd_vel_safety:
+  ros__parameters:
+    max_linear: 0.3          # m/s
+    max_angular: 1.2         # rad/s
+    linear_accel: 0.4        # m/s^2 - keep low so pushed spheres stay against the plough
+    linear_decel: 0.8        # m/s^2
+    angular_accel: 2.0       # rad/s^2
+    angular_decel: 4.0       # rad/s^2
+    command_timeout: 0.5     # s without a command -> ramp to stop
+    rate: 30.0               # Hz
+    front_slow_distance: 0.0 # 0 = disabled (objects are pushed, so front is often close)
+    front_stop_distance: 0.0
+
+scan_monitor:
+  ros__parameters:
+    front_half_width_deg: 20.0
+    side_half_width_deg: 30.0
+    rear_half_width_deg: 30.0
+    laser_yaw_offset_deg: 0.0
+    danger_distance: 0.25
+    caution_distance: 0.6
+
+strip_detector:
+  ros__parameters:
+    # OpenCV HSV ranges: H 0-179, S/V 0-255.
+    # Tuned for the YELLOW strip in the assessment_bay world. The objects are blue, red
+    # and green and the obstacles grey, so they fall outside this band.
+    # If h_low > h_high the hue band wraps around (use this for red, e.g. 170..10).
+    h_low: 20
+    h_high: 35
+    s_low: 100
+    s_high: 255
+    v_low: 100
+    v_high: 255
+    roi_top_fraction: 0.4    # ignore the top 40% of the image (walls, objects)
+    min_area_fraction: 0.002
+    morph_kernel: 5
