@@ -101,7 +101,8 @@ def detect_strip(bgr: np.ndarray, t: StripThresholds) -> tuple:
     if area_fraction < t.min_area_fraction:
         return StripResult(area_fraction=area_fraction), full_mask
 
-    largest = largest + np.array([[[0, roi_top]]])  # shift ROI coords back to full image
+    # shift ROI coords back to full image; keep int32, which every OpenCV version accepts
+    largest = (largest + np.array([[[0, roi_top]]])).astype(np.int32)
     m = cv2.moments(largest)
     if m['m00'] == 0:
         return StripResult(), full_mask

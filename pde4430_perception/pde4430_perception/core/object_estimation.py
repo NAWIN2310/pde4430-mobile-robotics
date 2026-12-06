@@ -139,7 +139,7 @@ def estimate_strip(contour: np.ndarray, cam: CameraModel, width: int, height: in
     length = along.max() - along.min()
     bx, by, bw, bh = cv2.boundingRect(contour)
     cut_sideways = bx <= 2 or bx + bw >= width - 2
-    reliable = (length >= min_length_fraction * strip_length) and not cut_sideways
+    reliable = bool(length >= min_length_fraction * strip_length) and not cut_sideways
 
     rng = math.hypot(centre[0] - cam.x, centre[1] - cam.y)
     bearing = math.atan2(centre[1] - cam.y, centre[0] - cam.x)

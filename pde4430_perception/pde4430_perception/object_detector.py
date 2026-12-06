@@ -14,6 +14,7 @@ image and the camera's mounting position on the robot.
 """
 
 import math
+import traceback
 
 import cv2
 import rclpy
@@ -78,9 +79,20 @@ class ObjectDetectorNode(Node):
 
     def _thresholds(self, label: str) -> StripThresholds:
         v = {k: self.get_parameter(f'{label}.{k}').value for k in _HSV_KEYS}
-        return StripThresholds(roi_top_fraction=0.0, morph_kernel=3, **v)
+        # No morphological opening for the strip: far away it is only 1-2 px tall and an
+        # opening would erase it. Objects are large blobs and benefit from the clean-up.
+        kernel = 0 if label == 'strip' else 3
+        return StripThresholds(roi_top_fraction=0.0, morph_kernel=kernel, **v)
 
     def _on_image(self, msg: Image):
+        """Never let one bad frame kill the node: log the error and carry on."""
+        try:
+            self._process_image(msg)
+        except Exception:  # noqa: BLE001
+            self.get_logger().error('frame skipped:\n' + traceback.format_exc(),
+                                    throttle_duration_sec=2.0)
+
+    def _process_image(self, msg: Image):
         try:
             bgr = image_to_bgr(msg)
         except ValueError as exc:
@@ -109,10 +121,11 @@ class ObjectDetectorNode(Node):
 
             d = Detection()
             d.label = label
-            d.reliable = est.reliable
-            d.x, d.y, d.yaw = est.x, est.y, est.yaw
-            d.range, d.bearing = est.range, est.bearing
-            d.area_fraction = res.area_fraction
+            # Plain Python types: ROS message fields reject NumPy bool/float (that aborts the node).
+            d.reliable = bool(est.reliable)
+            d.x, d.y, d.yaw = float(est.x), float(est.y), float(est.yaw)
+            d.range, d.bearing = float(est.range), float(est.bearing)
+            d.area_fraction = float(res.area_fraction)
             out.detections.append(d)
 
             if debug is not None:
