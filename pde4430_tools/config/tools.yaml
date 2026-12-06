@@ -15,7 +15,7 @@ cmd_vel_safety:
 
 scan_monitor:
   ros__parameters:
-    front_half_width_deg: 20.0
+    front_half_width_deg: 35.0   # wide enough to cover the 0.47 m robot at ~0.5 m
     side_half_width_deg: 30.0
     rear_half_width_deg: 30.0
     laser_yaw_offset_deg: 0.0

@@ -14,7 +14,7 @@ push_controller:
     clearance: 0.45         # m kept from other objects when driving around them
     stage_distance: 0.9     # m in front of the strip where the final straight push starts
     corridor: 0.08          # m; objects this close to their slot line are pushed straight in
-    obstacle_stop: 0.35     # m lidar front distance that stops APPROACH (grey obstacles, walls)
+    obstacle_stop: 0.55     # m lidar front distance that triggers avoidance (plough tips 0.42 m ahead of lidar)
     push_front_stop: 0.15   # m lidar front distance that stops PUSH
     back_off: 0.4           # m reversed after each push leg
     search_speed: 0.4       # rad/s

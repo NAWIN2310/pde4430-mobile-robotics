@@ -34,6 +34,14 @@ write('msgbase.py', '''
         def __setattr__(self, k, v):
             if k not in self._fields:
                 raise AttributeError(f'{type(self).__name__} has no field {k}')
+            # Strict like real ROS 2: bool fields need a Python bool, numeric fields a Python
+            # int/float (a NumPy bool aborts a real node, see object_detector fix).
+            default = self._fields[k]
+            if isinstance(default, bool) and type(v) is not bool:
+                raise TypeError(f'{type(self).__name__}.{k} must be bool, got {type(v).__name__}')
+            if (isinstance(default, (int, float)) and not isinstance(default, bool)
+                    and type(v) not in (int, float)):
+                raise TypeError(f'{type(self).__name__}.{k} must be int/float, got {type(v).__name__}')
             object.__setattr__(self, k, v)
         def __repr__(self):
             return f'{type(self).__name__}({ {k: getattr(self, k) for k in self._fields} })'

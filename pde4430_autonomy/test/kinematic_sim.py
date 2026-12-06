@@ -37,7 +37,7 @@ def world_params(robot=(0.0, -2.677, math.pi / 2), **overrides) -> Params:
 
 class KinematicSim:
     def __init__(self, objects, robot=(0.0, -2.677, math.pi / 2), noise=0.0, seed=0,
-                 see_everything=False):
+                 see_everything=False, pillars=()):
         self.pose = list(robot)
         self.objects = {k: list(v) for k, v in objects.items()}
         self.wm = WorldModel()
@@ -47,6 +47,10 @@ class KinematicSim:
         self.t = 0.0
         self.body_hits = 0
         self.wall_hits = 0
+        self.pillars = list(pillars)     # (x, y, r) grey obstacles, unknown to the robot
+        self.pillar_hits = 0          # contacts while driving (APPROACH/SEARCH/...): must be 0
+        self.push_contacts = 0        # contacts while pushing (lidar view blocked by the object)
+        self._touching = False
 
     # -------------------------------------------------------------- sensing
     def _visible(self, wx, wy):
@@ -76,15 +80,74 @@ class KinematicSim:
                 obj[0], obj[1] = local_to_world(self.pose, lx, ly)
             elif -0.2 < lx < 0.13 and abs(ly) < 0.24 + spec.radius:
                 self.body_hits += 1                          # object overlapping the chassis
+            for px, py, pr in self.pillars:            # pillars do not move; count overlaps
+                if math.hypot(obj[0] - px, obj[1] - py) < pr + spec.radius - 0.02:
+                    self.wall_hits += 1
             if abs(obj[0]) < 0.6 + spec.radius and 1.6 < obj[1] < 2.9 and abs(abs(obj[0]) - 0.55) < 0.05 + spec.radius:
                 self.wall_hits += 1
 
-    def front_min(self):
-        return math.inf
+    def front_scan(self, centre=0.0, half=35):
+        """(closest range, its bearing relative to the robot heading) in a lidar sector."""
+        best, best_a = math.inf, 0.0
+        x, y, th = self.pose
+        lx, ly = x - 0.10 * math.cos(th), y - 0.10 * math.sin(th)
+        circles = list(self.pillars)
+        if 'large_sphere' in self.objects:
+            ox, oy = self.objects['large_sphere']
+            circles.append((ox, oy, math.sqrt(0.3 ** 2 - 0.16 ** 2)))
+        for k in range(-half, half + 1, 2):
+            a = th + centre + math.radians(k)
+            dx, dy = math.cos(a), math.sin(a)
+            for cx, cy, r in circles:
+                fx, fy = lx - cx, ly - cy
+                b = fx * dx + fy * dy
+                disc = b * b - (fx * fx + fy * fy - r * r)
+                if disc >= 0:
+                    t = -b - math.sqrt(disc)
+                    if 0 < t < best:
+                        best, best_a = t, centre + math.radians(k)
+        return best, best_a
+
+    def front_min(self, centre=0.0, half=35):
+        """Closest lidar return in a sector (default: +/-35 deg front): pillars and the large sphere."""
+        x, y, th0 = self.pose
+        lx, ly = x - 0.10 * math.cos(th0), y - 0.10 * math.sin(th0)   # lidar 0.10 m behind base
+        th = th0 + centre
+        circles = list(self.pillars)
+        if 'large_sphere' in self.objects:
+            ox, oy = self.objects['large_sphere']
+            circles.append((ox, oy, math.sqrt(0.3 ** 2 - 0.16 ** 2)))   # slice at lidar height
+        best = math.inf
+        for k in range(-half, half + 1, 2):
+            a = th + math.radians(k)
+            dx, dy = math.cos(a), math.sin(a)
+            for cx, cy, r in circles:
+                fx, fy = lx - cx, ly - cy
+                b = fx * dx + fy * dy
+                disc = b * b - (fx * fx + fy * fy - r * r)
+                if disc >= 0:
+                    t = -b - math.sqrt(disc)
+                    if t > 0:
+                        best = min(best, t)
+        return best
+
+    def robot_hits_pillar(self):
+        """Exact overlap test between the robot footprint rectangle and each pillar circle."""
+        for px, py, pr in self.pillars:
+            lx, ly = world_to_local(self.pose, px, py)
+            cx = min(max(lx, -0.17), 0.324)          # closest point of the footprint rectangle
+            cy = min(max(ly, -0.234), 0.234)
+            if math.hypot(lx - cx, ly - cy) < pr:
+                return True
+        return False
 
     def snapshot(self):
         return Snapshot(t=self.t, pose=tuple(self.pose), objects=dict(self.wm.objects),
-                        bay=self.wm.bay, front_min=self.front_min())
+                        bay=self.wm.bay, front_min=self.front_min(),
+                        rear_min=self.front_min(math.pi, 30),
+                        left_min=self.front_min(math.pi / 2, 30),
+                        right_min=self.front_min(-math.pi / 2, 30),
+                        nearest_range=self.front_scan()[0], nearest_angle=self.front_scan()[1])
 
     def run(self, fsm: PushStateMachine, label: str, t_max: float = 400.0):
         """Run until the state machine stops. Lookouts in fsm.p must be in world frame."""
@@ -93,6 +156,13 @@ class KinematicSim:
             self.sense()
             v, w = fsm.step(self.snapshot())
             self.move(v, w)
+            hit = self.robot_hits_pillar()
+            if hit and not self._touching:          # count where each contact begins
+                if fsm.state.value == 'PUSH':
+                    self.push_contacts += 1
+                else:
+                    self.pillar_hits += 1
+            self._touching = hit
             self.t += DT
             if not fsm.active:
                 break
