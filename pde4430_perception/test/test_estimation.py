@@ -140,3 +140,53 @@ def test_partial_strip_unreliable():
     res, _ = detect_strip(img, YELLOW_T)
     est = estimate_strip(res.contour, CAM, W, H)
     assert not est.reliable
+
+
+# ---------------------------------------------------------------- occlusion
+
+GREY = (128, 128, 128)
+DARK = (60, 60, 65)
+
+
+@pytest.mark.parametrize('pillar_y', [0.17, 0.22, 0.27])
+def test_sphere_partly_behind_pillar_is_unreliable(pillar_y):
+    """Large sphere 3 m ahead, a grey pillar (r 0.25, like obstacle_2) 1.5 m ahead covering
+    part of one side. Either the estimate is flagged unreliable or it is still accurate."""
+    img = blank()
+    draw_points(img, sphere_points(3.0, 0.0, 0.3), BLUE)
+    draw_points(img, cylinder_points(1.5, pillar_y, 0.25, 1.0), GREY)   # nearer, drawn on top
+    res, _ = detect_strip(img, BLUE_T)
+    assert res.detected
+    est = estimate_object(res.contour, CAM, 0.3, 'sphere', W, H)
+    assert (not est.reliable) or math.hypot(est.x - 3.0, est.y) < 0.25, (est.x, est.y)
+
+
+@pytest.mark.parametrize('cover', [0.35, 0.5])
+def test_sphere_with_one_side_hidden_is_unreliable(cover):
+    """A grey pillar covers part of one side of the sphere: width too small, base too low."""
+    img = blank()
+    draw_points(img, sphere_points(2.0, 0.0, 0.3), BLUE)
+    u_left, _ = CAM.project(2.0, 0.3, 0.3)
+    u_right, _ = CAM.project(2.0, -0.3, 0.3)
+    x_cut = int(u_left + cover * (u_right - u_left))
+    img[:, :x_cut][np.all(img[:, :x_cut] == BLUE, axis=2)] = GREY
+    res, _ = detect_strip(img, BLUE_T)
+    est = estimate_object(res.contour, CAM, 0.3, 'sphere', W, H)
+    assert not est.reliable
+
+
+def test_close_sphere_behind_plough_wing_is_unreliable():
+    """Close to the robot the tall plough wings (dark) cover the sphere's lower sides."""
+    img = blank()
+    draw_points(img, sphere_points(1.1, 0.0, 0.3), BLUE)
+    u_l, v_top = CAM.project(1.1, 0.3, 0.3)
+    u_r, _ = CAM.project(1.1, -0.3, 0.3)
+    mid = int((u_l + u_r) / 2)
+    pts = np.array([[0, H - 1], [mid - 60, int(v_top)], [mid - 30, int(v_top)], [mid - 10, H - 1]])
+    cv2.fillPoly(img, [pts.astype(np.int32)], DARK)
+    pts[:, 0] = 2 * mid - pts[:, 0]
+    cv2.fillPoly(img, [pts.astype(np.int32)], DARK)
+    res, _ = detect_strip(img, BLUE_T)
+    est = estimate_object(res.contour, CAM, 0.3, 'sphere', W, H)
+    if est.reliable:
+        assert math.hypot(est.x - 1.1, est.y) < 0.15
