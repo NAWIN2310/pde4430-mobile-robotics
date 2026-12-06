@@ -11,6 +11,11 @@ Objects (spheres, upright cylinder) of known radius:
     the image edge, the floor point under the blob's bottom-centre is used instead and
     the result is marked unreliable (e.g. an object right in front of the plough).
 
+Occlusion check: if something hides part of the object (a pillar, or the plough wings
+when it is close), it looks narrower and the width-based distance is too large. The blob's
+lowest row is then compared with where the object's base should appear at the estimated
+distance; a mismatch marks the estimate unreliable, so the world model ignores it.
+
 Floor strip:
     All contour pixels are projected onto the floor (exact, since the strip lies on it).
     A principal-axis fit gives the strip centre and long-axis direction. The estimate is
@@ -54,8 +59,59 @@ def _unit(v: np.ndarray) -> np.ndarray:
     return v / np.linalg.norm(v)
 
 
+def _predicted_bottom_row(cam: CameraModel, x: float, y: float, radius: float, shape: str,
+                          cyl_height: float = 0.4):
+    """Image row where the bottom of the object's outline should appear if it stands at (x, y)."""
+    pts = []
+    if shape == 'sphere':
+        for i in range(1, 12):
+            th = math.pi * i / 12
+            for j in range(16):
+                ph = 2 * math.pi * j / 16
+                pts.append((x + radius * math.sin(th) * math.cos(ph),
+                            y + radius * math.sin(th) * math.sin(ph), radius - radius * math.cos(th)))
+    else:
+        for j in range(24):
+            ph = 2 * math.pi * j / 24
+            pts.append((x + radius * math.cos(ph), y + radius * math.sin(ph), 0.0))
+    rows = [p[1] for p in (cam.project(*q) for q in pts) if p is not None]
+    return max(rows) if rows else None
+
+
+def _bottom_consistent(est: 'Estimate', mask: np.ndarray, cam: CameraModel, radius: float,
+                       shape: str) -> bool:
+    """Occlusion check: the blob's lowest row must match where the object's base would be.
+
+    The distance comes from the blob's apparent width. If part of the object is hidden
+    (behind a pillar, or behind the plough wings when it is close) the blob looks narrower,
+    the distance comes out too large, and the predicted base lands higher in the image than
+    the real one. A mismatch therefore means "partly hidden: do not trust this estimate".
+    """
+    height = mask.shape[0]
+    rows = np.flatnonzero(mask.any(axis=1))
+    if len(rows) == 0:
+        return False
+    actual = rows[-1]
+    predicted = _predicted_bottom_row(cam, est.x, est.y, radius, shape)
+    if predicted is None:
+        return False
+    if actual >= height - 3:                 # cut by the image bottom: the base is out of view
+        return predicted >= height - 3 - 0.1 * len(rows)
+    tolerance = max(6.0, 0.08 * len(rows))
+    return abs(predicted - actual) <= tolerance
+
+
 def estimate_object(contour: np.ndarray, cam: CameraModel, radius: float, shape: str,
                     width: int, height: int, margin: int = 2) -> Estimate:
+    """Estimate an object's centre (robot frame), and flag it unreliable if partly hidden."""
+    est, mask = _estimate_object(contour, cam, radius, shape, width, height, margin)
+    if est.reliable and not _bottom_consistent(est, mask, cam, radius, shape):
+        est.reliable = False
+    return est
+
+
+def _estimate_object(contour: np.ndarray, cam: CameraModel, radius: float, shape: str,
+                     width: int, height: int, margin: int = 2):
     """Estimate an object's centre (robot frame) from its image contour.
 
     shape: 'sphere' or 'cylinder' (upright).
@@ -88,7 +144,7 @@ def estimate_object(contour: np.ndarray, cam: CameraModel, radius: float, shape:
                 c = cam.origin() + d3 * _unit(r_left + r_right)
                 rng = math.hypot(c[0] - cam.x, c[1] - cam.y)
                 return Estimate(float(c[0]), float(c[1]), rng,
-                                math.atan2(c[1] - cam.y, c[0] - cam.x), True)
+                                math.atan2(c[1] - cam.y, c[0] - cam.x), True), mask
         else:
             # Upright cylinder: silhouette edges are tangent to a vertical circle, so their
             # horizontal bearings differ by 2*alpha with sin(alpha) = r / horizontal distance.
@@ -99,7 +155,7 @@ def estimate_object(contour: np.ndarray, cam: CameraModel, radius: float, shape:
                 d = radius / math.sin(alpha)
                 bearing = 0.5 * (b_left + b_right)
                 return Estimate(cam.x + d * math.cos(bearing), cam.y + d * math.sin(bearing),
-                                d, bearing, True)
+                                d, bearing, True), mask
 
     bx, by, bw, bh = cv2.boundingRect(contour)
     bearing = cam.ray_bearing(bx + bw / 2.0, by + bh / 2.0)
@@ -107,12 +163,12 @@ def estimate_object(contour: np.ndarray, cam: CameraModel, radius: float, shape:
     # Fallback: floor point under the bottom-centre of the blob, pushed back by the radius.
     gp = cam.ground_point(bx + bw / 2.0, by + bh)
     if gp is None:
-        return Estimate(math.nan, math.nan, math.nan, bearing, False)
+        return Estimate(math.nan, math.nan, math.nan, bearing, False), mask
     gx, gy = gp
     d = math.hypot(gx - cam.x, gy - cam.y) + radius
     x = cam.x + d * math.cos(bearing)
     y = cam.y + d * math.sin(bearing)
-    return Estimate(x, y, d, bearing, False)
+    return Estimate(x, y, d, bearing, False), mask
 
 
 def estimate_strip(contour: np.ndarray, cam: CameraModel, width: int, height: int,
