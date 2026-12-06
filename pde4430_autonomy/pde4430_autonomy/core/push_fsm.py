@@ -65,7 +65,7 @@ class ObjectSpec:
 # Seated offsets follow from the plough geometry: small objects rest against the back
 # plate (0.15 m + r); the large sphere rests on the arm tips (~0.45 m).
 OBJECTS = {
-    'large_sphere': ObjectSpec(radius=0.30, seated=0.45),
+    'large_sphere': ObjectSpec(radius=0.30, seated=0.51),   # rests on the wing tips at its equator
     'small_sphere': ObjectSpec(radius=0.10, seated=0.25),
     'cylinder': ObjectSpec(radius=0.10, seated=0.25),
 }

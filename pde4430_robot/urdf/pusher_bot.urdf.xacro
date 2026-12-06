@@ -169,6 +169,22 @@
       <origin xyz="0.235 -0.14 ${plough_cz}" rpy="0 0 ${-arm_yaw}"/>
       <geometry><box size="${arm_len} ${plough_t} ${plough_h}"/></geometry>
     </collision>
+    <!-- Wings: outer 45% of each arm raised to 0.38 m so the large sphere (centre 0.30 m)
+         is pushed at its equator, horizontally, instead of being lifted over the plough.
+         Small objects sit in the apex and never reach the wings. -->
+    <xacro:macro name="wing" params="s">
+      <visual>
+        <origin xyz="0.2818 ${s*0.1895} 0.145" rpy="0 0 ${s*arm_yaw}"/>
+        <geometry><box size="0.1114 ${plough_t} 0.37"/></geometry>
+        <material name="plough_grey"/>
+      </visual>
+      <collision>
+        <origin xyz="0.2818 ${s*0.1895} 0.145" rpy="0 0 ${s*arm_yaw}"/>
+        <geometry><box size="0.1114 ${plough_t} 0.37"/></geometry>
+      </collision>
+    </xacro:macro>
+    <xacro:wing s="1"/>
+    <xacro:wing s="-1"/>
     <xacro:box_inertial m="0.5" x="0.18" y="0.46" z="${plough_h}">
       <origin xyz="0.23 0 ${plough_cz}"/>
     </xacro:box_inertial>
