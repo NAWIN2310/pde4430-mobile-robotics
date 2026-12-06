@@ -63,6 +63,10 @@ class PushControllerNode(Node):
         self.objects = {}
         self.bay = None
         self.front_min = math.inf
+        self.left_min = math.inf
+        self.right_min = math.inf
+        self.rear_min = math.inf
+        self.nearest = (math.inf, 0.0)
         self.scan_time = None
 
         self.pub_cmd = self.create_publisher(Twist, 'cmd_vel_auto', 10)
@@ -100,6 +104,9 @@ class PushControllerNode(Node):
 
     def _on_scan(self, msg: ScanSummary):
         self.front_min = msg.front_min
+        self.left_min, self.right_min = msg.left_min, msg.right_min
+        self.rear_min = msg.rear_min
+        self.nearest = (msg.nearest_range, msg.nearest_angle)
         self.scan_time = self._now()
 
     def _on_enable(self, msg: Bool):
@@ -135,7 +142,9 @@ class PushControllerNode(Node):
             if self.scan_time is None or self._now() - self.scan_time > self.get_parameter('scan_timeout').value:
                 front = 0.0   # no lidar: refuse to drive blind (APPROACH will report BLOCKED)
             snap = Snapshot(t=self._now(), pose=self.pose, objects=self.objects, bay=self.bay,
-                            front_min=front)
+                            front_min=front, left_min=self.left_min, right_min=self.right_min,
+                            rear_min=self.rear_min, nearest_range=self.nearest[0],
+                            nearest_angle=self.nearest[1] if math.isfinite(self.nearest[1]) else 0.0)
             v, w = self.fsm.step(snap)
             cmd = Twist()
             cmd.linear.x, cmd.angular.z = float(v), float(w)
@@ -175,6 +184,15 @@ class PushControllerNode(Node):
             m.color = ColorRGBA(r=1.0, g=0.0, b=1.0, a=0.9 if i == self.fsm.leg_i else 0.4)
             m.points = [Point(x=leg.obj_start[0], y=leg.obj_start[1], z=0.03),
                         Point(x=leg.obj_end[0], y=leg.obj_end[1], z=0.03)]
+            arr.markers.append(m)
+        for i, (ox, oy) in enumerate(self.fsm.obstacles):
+            m = Marker(ns='obstacles', id=i, type=Marker.CYLINDER, action=Marker.ADD)
+            m.header.frame_id, m.header.stamp = 'odom', stamp
+            m.pose.position.x, m.pose.position.y, m.pose.position.z = ox, oy, 0.5
+            m.pose.orientation.w = 1.0
+            m.scale.x = m.scale.y = 0.3
+            m.scale.z = 1.0
+            m.color = ColorRGBA(r=0.5, g=0.5, b=0.5, a=0.7)
             arr.markers.append(m)
         return arr
 

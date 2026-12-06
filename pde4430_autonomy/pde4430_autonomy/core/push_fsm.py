@@ -30,7 +30,9 @@ IDLE -> PLAN -> APPROACH -> ALIGN -> PUSH -> BACK_OFF -> (next leg: APPROACH) ->
          ^  |                  |        |
          |  +-> SEARCH (rotate | until object and bay are known)
          +---------------------+--------+ (replan if the estimate moved / object slipped)
-APPROACH -> BLOCKED if the lidar sees an obstacle ahead (operator takes over).
+APPROACH: if the lidar sees something unknown ahead (a grey pillar), the robot records it
+as an obstacle, backs off (AVOID) and re-plans its route around it. After `max_avoid`
+attempts it gives up with BLOCKED and the operator takes over.
 SEARCH: spin one full turn; if the object or bay is still unknown, drive to the next
 lookout point and spin again. FAILED when all lookout points are used up.
 """
@@ -51,6 +53,7 @@ class State(str, Enum):
     ALIGN = 'ALIGN'
     PUSH = 'PUSH'
     BACK_OFF = 'BACK_OFF'
+    AVOID = 'AVOID'
     DONE = 'DONE'
     BLOCKED = 'BLOCKED'
     FAILED = 'FAILED'
@@ -90,7 +93,11 @@ class Params:
     opening_half_width: float = 0.5
     replan_distance: float = 0.15   # replan if the object estimate moved more than this
     max_replans: int = 4
-    obstacle_stop: float = 0.35     # lidar front distance that blocks APPROACH
+    obstacle_stop: float = 0.55     # lidar front distance that triggers avoidance (plough tips are 0.42 m ahead of the lidar)
+    obstacle_keep: float = 0.55     # keep-out radius around a recorded obstacle (pillar r ~0.2 + robot)
+    avoid_back: float = 0.25        # m reversed before re-planning around an obstacle
+    rear_stop: float = 0.30         # stop reversing when the rear/side lidar sectors are this close
+    max_avoid: int = 6              # avoidance attempts per target before BLOCKED
     push_front_stop: float = 0.15   # lidar front distance that blocks PUSH (wall contact)
     back_off: float = 0.4           # m reversed after each leg
     search_speed: float = 0.4       # rad/s
@@ -121,28 +128,65 @@ class Snapshot:
     objects: dict = field(default_factory=dict)   # label -> object with x, y, last_seen
     bay: object = None                # world_model.Bay or None
     front_min: float = math.inf       # lidar front sector distance
+    left_min: float = math.inf        # lidar left sector distance (used to pick a detour side)
+    right_min: float = math.inf       # lidar right sector distance
+    rear_min: float = math.inf        # lidar rear sector distance (stop reversing into things)
+    nearest_range: float = math.inf   # closest lidar return anywhere...
+    nearest_angle: float = 0.0        # ...and its bearing in the robot frame (rad, +ve left)
 
 
-def detour(path, start, obstacles, max_inserts: int = 6):
+def _leads_out(start, wp, centre) -> bool:
+    """True if driving start -> wp only gets further from centre (never passes closer)."""
+    return ((wp[0] - start[0]) * (start[0] - centre[0])
+            + (wp[1] - start[1]) * (start[1] - centre[1])) >= 0.0
+
+
+def _push_out(p, obstacles):
+    """Move a waypoint radially out of any keep-out circle it falls inside."""
+    for _ in range(3):
+        moved = False
+        for centre, keep in obstacles:
+            d = dist(p, centre)
+            if d < keep:
+                ux, uy = unit(p[0] - centre[0], p[1] - centre[1]) if d > 1e-6 else (1.0, 0.0)
+                p = (centre[0] + ux * keep * 1.15, centre[1] + uy * keep * 1.15)
+                moved = True
+        if not moved:
+            break
+    return p
+
+
+def detour(path, start, obstacles, max_inserts: int = 12):
     """Insert waypoints so no path segment passes closer than each obstacle's keep-out radius.
 
-    path: list of waypoints (the robot drives start -> path[0] -> path[1] ...)
+    path: list of waypoints (the robot drives start -> path[0] -> path[1] ...); the last one
+          (the pre-push pose) is never moved.
     obstacles: list of ((x, y), keep) circles to stay out of.
-    Each offending segment gets a waypoint beside the obstacle, on the side the segment
-    already passes, and the check is repeated.
+    Intermediate waypoints inside a circle are pushed out of it first. Then each offending
+    segment gets a waypoint beside the obstacle, on the side the segment already passes,
+    and the check is repeated.
     """
-    path = list(path)
+    path = [_push_out(wp, obstacles) for wp in path[:-1]] + list(path[-1:])
+    # A circle the robot is already inside (e.g. right after backing away from an obstacle)
+    # cannot be avoided on the first segment; ignore it there instead of piling up waypoints.
+    inside = [c for c, k in obstacles if dist(c, start) < k]
     for _ in range(max_inserts):
         changed = False
         prev = start
         for i, wp in enumerate(path):
+            last = i == len(path) - 1
             for centre, keep in obstacles:
+                if i == 0 and centre in inside and _leads_out(start, wp, centre):
+                    continue
+                if last and dist(centre, wp) < keep:
+                    continue      # destination inside this circle: cannot detour around it
                 if point_segment_distance(centre, prev, wp) < keep:
                     d = unit(wp[0] - prev[0], wp[1] - prev[1])
                     s = (-d[1], d[0])
                     side = 1.0 if cross(d, (centre[0] - prev[0], centre[1] - prev[1])) < 0 else -1.0
-                    off = keep + 0.1
-                    path.insert(i, (centre[0] + s[0] * side * off, centre[1] + s[1] * side * off))
+                    off = keep * 1.3 + 0.1     # far enough out that chords between detour points stay clear
+                    new_wp = (centre[0] + s[0] * side * off, centre[1] + s[1] * side * off)
+                    path.insert(i, _push_out(new_wp, obstacles))
                     changed = True
                     break
             if changed:
@@ -150,7 +194,13 @@ def detour(path, start, obstacles, max_inserts: int = 6):
             prev = wp
         if not changed:
             break
-    return path
+    deduped = []
+    for wp in path:
+        if not deduped or dist(wp, deduped[-1]) > 0.1:
+            deduped.append(wp)
+    if dist(deduped[-1], path[-1]) > 1e-9:
+        deduped.append(path[-1])
+    return deduped
 
 
 class PushStateMachine:
@@ -170,6 +220,10 @@ class PushStateMachine:
         # Where the robot left each object it pushed: label -> (x, y, time). Kept across
         # targets, because the camera often cannot re-observe an object after pushing it.
         self.predictions = getattr(self, 'predictions', {})
+        # Unknown obstacles (grey pillars) found by the lidar: list of (x, y). Kept across targets.
+        self.obstacles = getattr(self, 'obstacles', [])
+        self.avoids = 0
+        self._after_avoid = None
         self._push_start_t = 0.0
         self._back_start = None
         self._replan_after_backoff = False
@@ -250,6 +304,19 @@ class PushStateMachine:
             return [self._make_leg(obj, goal)]
         return [self._make_leg(obj, stage), self._make_leg(stage, goal)]
 
+    def prepush_blocker(self, snap: Snapshot):
+        """Label of something standing where the robot needs to be to start a push."""
+        need = 0.45          # robot footprint half-diagonal ~0.3 + margin
+        for leg in self.legs:
+            for label, spec in OBJECTS.items():
+                pos = self.position(label, snap) if label != self.target else None
+                if pos is not None and dist(pos, leg.prepush) < spec.radius + need:
+                    return label
+            for ob in self.obstacles:
+                if dist(ob, leg.prepush) < 0.2 + need:
+                    return 'an obstacle'
+        return None
+
     def push_path_blocker(self, snap: Snapshot):
         """Label of a known non-target object the plough would sweep up on the planned legs."""
         half = max(self.p.plough_half_width, OBJECTS[self.target].radius)
@@ -261,6 +328,10 @@ class PushStateMachine:
             for leg in self.legs:
                 if point_segment_distance(pos, leg.obj_start, leg.obj_end) < reach:
                     return label
+        for ob in self.obstacles:
+            for leg in self.legs:
+                if point_segment_distance(ob, leg.obj_start, leg.obj_end) < half + 0.2:
+                    return 'an obstacle'
         return None
 
     def _approach_waypoints(self, robot_xy, leg: Leg):
@@ -287,13 +358,82 @@ class PushStateMachine:
             pos = self.position(label, snap) if label != self.target else None
             if pos is not None:
                 out.append((pos, OBJECTS[label].radius + self.p.clearance))
+        out += [(ob, self.p.obstacle_keep) for ob in self.obstacles]
+        return out
+
+    def _front_hit(self, snap: Snapshot):
+        """Rough centre of the thing that triggered the front stop.
+
+        Uses the bearing of the nearest lidar return when that return is the front one
+        (it usually is: the robot just stopped because of it); otherwise straight ahead."""
+        x, y, th = snap.pose
+        lx, ly = x - 0.10 * math.cos(th), y - 0.10 * math.sin(th)   # lidar is 0.10 m behind base
+        bearing = 0.0
+        if (snap.nearest_range <= snap.front_min + 0.03
+                and abs(snap.nearest_angle) <= math.radians(40)):
+            bearing = snap.nearest_angle
+        d = snap.front_min + 0.15                                      # surface -> rough centre
+        return lx + d * math.cos(th + bearing), ly + d * math.sin(th + bearing)
+
+    def _record_obstacle(self, snap: Snapshot) -> bool:
+        """Remember the thing ahead as an obstacle, unless it is one of the known objects
+        (the large sphere is tall enough for the lidar to see it). Returns True if recorded."""
+        hit = self._front_hit(snap)
+        for label, spec in OBJECTS.items():
+            pos = self.position(label, snap)
+            if pos is not None and dist(hit, pos) < spec.radius + 0.35:
+                return False
+        if all(dist(hit, o) > 0.35 for o in self.obstacles):
+            self.obstacles.append(hit)
+        return True
+
+    def _start_avoid(self, snap: Snapshot, after: str):
+        known = not self._record_obstacle(snap)
+        self.avoids += 1
+        if self.avoids > self.p.max_avoid:
+            self._set(State.BLOCKED, f'obstacle {snap.front_min:.2f} m ahead and no way around: '
+                                     'take over manually')
+            return 0.0, 0.0
+        self._after_avoid = after
+        self._back_start = snap.pose[:2]
+        what = 'too close to a known object' if known else f'obstacle {snap.front_min:.2f} m ahead'
+        self._set(State.AVOID, f'{what}: backing off to go around it')
+        return 0.0, 0.0
+
+    def _clear_behind(self, snap: Snapshot) -> bool:
+        """Safe to reverse: nothing close behind or beside (the rear corners are beside the lidar)."""
+        return min(snap.rear_min, snap.left_min, snap.right_min) > self.p.rear_stop
+
+    def _avoid(self, snap):
+        if (dist(snap.pose[:2], self._back_start) < self.p.avoid_back
+                and self._clear_behind(snap)):
+            return -0.1, 0.0
+        if self._after_avoid == 'search':
+            self.waypoints = []           # the lookout route is re-planned with the new obstacle
+            self._set(State.SEARCH, 'searching: re-routing around an obstacle')
+            return 0.0, 0.0
+        self._start_leg(snap)
+        if not self._route_clear(snap):
+            self._set(State.BLOCKED, 'no clear route around the obstacle: take over manually')
+            return 0.0, 0.0
+        self.message = f'leg {self.leg_i + 1}: re-routing around an obstacle'
+        return 0.0, 0.0
+
+    def _route_obstacles(self, snap: Snapshot):
+        """Everything a route must avoid: other objects, pillars, and the target itself.
+        The pre-push pose may lie inside the target's circle; the last segment is exempt."""
+        out = self._other_objects(snap)
+        if self.legs:
+            # (radius + robot half-width 0.234 + margin) / 0.8, so even the 80 % route check
+            # keeps the robot's side clear of the target.
+            out.append((self.legs[self.leg_i].obj_start, (OBJECTS[self.target].radius + 0.34) / 0.8))
         return out
 
     def _start_leg(self, snap: Snapshot) -> None:
         leg = self.legs[self.leg_i]
         robot = snap.pose[:2]
         self.waypoints = detour(self._approach_waypoints(robot, leg), robot,
-                                self._other_objects(snap))
+                                self._route_obstacles(snap))
         self.wp_i = 0
         self._set(State.APPROACH, f'leg {self.leg_i + 1}/{len(self.legs)}: to pre-push pose')
 
@@ -303,6 +443,7 @@ class PushStateMachine:
         handler = {
             State.SEARCH: self._search, State.PLAN: self._plan, State.APPROACH: self._approach,
             State.ALIGN: self._align, State.PUSH: self._push, State.BACK_OFF: self._back_off,
+            State.AVOID: self._avoid,
         }.get(self.state)
         if handler is None:
             return 0.0, 0.0
@@ -319,6 +460,8 @@ class PushStateMachine:
                 self.waypoints = detour([self.p.lookouts[self._lookout_i]], snap.pose[:2],
                                         self._other_objects(snap))
                 self.wp_i = 0
+            if snap.front_min < self.p.obstacle_stop and self.avoids < self.p.max_avoid:
+                return self._start_avoid(snap, 'search')
             blocked = snap.front_min < self.p.obstacle_stop
             v, w, done = drive_to(snap.pose, self.waypoints[self.wp_i], self.p.approach_speed,
                                   self.p.w_max, tol=0.1)
@@ -363,24 +506,37 @@ class PushStateMachine:
         if blocker is not None:
             self._set(State.FAILED, f'push path blocked by {blocker}: deliver or move it first')
             return 0.0, 0.0
+        blocker = self.prepush_blocker(snap)
+        if blocker is not None:
+            self._set(State.FAILED, f'no room behind the object ({blocker} in the way): move it first')
+            return 0.0, 0.0
         self.leg_i = 0
         self._start_leg(snap)
         return 0.0, 0.0
 
     def _route_clear(self, snap: Snapshot) -> bool:
-        """False if a known non-target object now lies on the remaining route."""
+        """False if a known non-target object or obstacle lies on the remaining route.
+
+        Uses 80 % of the keep-out radius: the detour already adds margin, and a strict check
+        would reject routes that only graze a keep-out circle."""
         prev = snap.pose[:2]
-        for wp in self.waypoints[self.wp_i:]:
-            for centre, keep in self._other_objects(snap):
-                if point_segment_distance(centre, prev, wp) < keep:
+        obstacles = self._route_obstacles(snap)
+        inside = [c for c, k in obstacles if dist(c, prev) < 0.8 * k]
+        remaining = self.waypoints[self.wp_i:]
+        for i, wp in enumerate(remaining):
+            for centre, keep in obstacles:
+                if i == 0 and centre in inside and _leads_out(prev, wp, centre):
+                    continue          # already inside it and the route leads straight out
+                if i == len(remaining) - 1 and dist(centre, wp) < 0.8 * keep:
+                    continue          # destination inside it (checked by prepush_blocker)
+                if point_segment_distance(centre, prev, wp) < 0.8 * keep:
                     return False
             prev = wp
         return True
 
     def _approach(self, snap):
         if snap.front_min < self.p.obstacle_stop:
-            self._set(State.BLOCKED, f'obstacle {snap.front_min:.2f} m ahead: take over manually')
-            return 0.0, 0.0
+            return self._start_avoid(snap, 'approach')
         if not self._route_clear(snap):
             # Something newly seen is in the way: re-route around it from here.
             self._start_leg(snap)
@@ -450,7 +606,8 @@ class PushStateMachine:
         return v, w
 
     def _back_off(self, snap):
-        if dist(snap.pose[:2], self._back_start) < self.p.back_off:
+        if (dist(snap.pose[:2], self._back_start) < self.p.back_off
+                and self._clear_behind(snap)):
             return -0.1, 0.0
         if self._replan_after_backoff:
             self._set(State.PLAN, 'replanning')
