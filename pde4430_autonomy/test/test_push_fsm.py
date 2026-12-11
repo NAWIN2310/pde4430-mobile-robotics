@@ -251,10 +251,11 @@ def test_claw_sequence(label, hold):
     fsm, trace = _claw_trace(label, {label: DEFAULT[label]})
     assert fsm.state == State.DONE, fsm.message
     modes_in = lambda st: {g for s, g, _ in trace if s == st}  # noqa: E731
-    # Approach: folded for the drive, open on the last stretch before lining up.
-    approach = [g for s, g, _ in trace if s == State.APPROACH]
-    assert approach[0] == 'fold' and 'open' in approach
-    assert modes_in(State.ALIGN) == {'open'}
+    # Approach: folded all the way. Align: turn with claws folded, then stop and open.
+    assert modes_in(State.APPROACH) == {'fold'}
+    align = [(g, v) for s, g, v in trace if s == State.ALIGN]
+    assert align[0][0] == 'fold' and align[-1][0] == 'open'
+    assert all(v == 0.0 for g, v in align if g == 'open')     # opens only while standing still
     assert modes_in(State.PUSH) == {'open', hold}        # open, then hold once it reaches the plate
     push = [g for s, g, _ in trace if s == State.PUSH]
     assert push[0] == 'open' and push[-1] == hold
@@ -269,6 +270,7 @@ def test_claw_sequence(label, hold):
 
 def test_claws_open_early_only_near_prepush():
     fsm = PushStateMachine(world_params())
+    fsm.p.open_early = 1.0               # optional behaviour (off by default)
     fsm.start('small_sphere')
     sim = KinematicSim({'small_sphere': DEFAULT['small_sphere']}, see_everything=True)
     while fsm.state != State.APPROACH and sim.t < 60:

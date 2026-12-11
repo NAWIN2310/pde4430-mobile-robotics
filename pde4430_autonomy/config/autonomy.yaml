@@ -19,7 +19,10 @@ push_controller:
     back_off: 0.4           # m reversed after each push leg
     release_time: 0.6       # s standing still while the claws open, before reversing
     fold_clear: 0.35        # m reversed before folding the claws (tips must clear the object)
-    open_early: 1.0         # m before the pre-push pose where the claws open (0 = only when lined up)
+    open_early: 0.0         # m before the pre-push pose where the claws may open (0 = only after
+                            # stopping and facing the object, the safest)
+    open_time: 1.6          # s standing still while the claws open, before driving in
+    target_clear: 0.50      # m kept from the target's edge while driving around it
     open_side_clear: 0.30   # m; open early only if both lidar sides are at least this clear
     open_clear: 0.60        # m; ...and the object is at least this far away (claws would bat it)
     search_speed: 0.4       # rad/s

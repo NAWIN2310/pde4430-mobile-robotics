@@ -104,7 +104,11 @@ class Params:
     back_off: float = 0.4           # m reversed after each leg
     release_time: float = 0.6       # s standing still with claws opening before reversing
     fold_clear: float = 0.35        # m reversed before folding (claw tips must clear the object)
-    open_early: float = 1.0         # m from the pre-push pose at which the claws open during APPROACH
+    open_time: float = 1.6          # s standing still while the claws open (they ramp at 1.2 rad/s)
+    target_clear: float = 0.50      # m kept between the robot's centre line and the target's edge
+                                    # while driving around it (folded half-width 0.24 + margin)
+    open_early: float = 0.0         # m from the pre-push pose at which the claws may open during
+                                    # APPROACH (0 = only after stopping and turning to face the object)
     open_side_clear: float = 0.30   # ...only if nothing is this close on either side (open span 0.76 m)
     open_clear: float = 0.60        # ...and the object's edge is at least this far from the robot
                                     # (claw tips sweep up to 0.39 m ahead while opening)
@@ -235,6 +239,7 @@ class PushStateMachine:
         self._after_avoid = None
         self.gripper = 'fold'          # claw mode requested from the gripper (see _gripper_mode)
         self._near_object = False      # claws around/next to an object: do not fold yet
+        self._align_open_t = None      # time the claws started opening in ALIGN
         self._push_progress = 0.0
         self._back_t0 = 0.0
         self._push_start_t = 0.0
@@ -262,6 +267,8 @@ class PushStateMachine:
         return self.state not in (State.IDLE, State.DONE, State.BLOCKED, State.FAILED)
 
     def _set(self, state: State, message: str) -> None:
+        if state != State.ALIGN:
+            self._align_open_t = None
         self.state = state
         self.message = message
 
@@ -439,9 +446,10 @@ class PushStateMachine:
         The pre-push pose may lie inside the target's circle; the last segment is exempt."""
         out = self._other_objects(snap)
         if self.legs:
-            # (radius + robot half-width 0.234 + margin) / 0.8, so even the 80 % route check
-            # keeps the robot's side clear of the target.
-            out.append((self.legs[self.leg_i].obj_start, (OBJECTS[self.target].radius + 0.34) / 0.8))
+            # (radius + target_clear) / 0.8, so even the 80 % route check keeps the robot's
+            # side (and folded claws) well clear of the target: brushing it moves it.
+            out.append((self.legs[self.leg_i].obj_start,
+                        (OBJECTS[self.target].radius + self.p.target_clear) / 0.8))
         return out
 
     def _start_leg(self, snap: Snapshot) -> None:
@@ -472,7 +480,7 @@ class PushStateMachine:
         to let go, and fold only after reversing far enough for the claw tips to clear it.
         """
         if self.state == State.ALIGN:
-            return 'open'
+            return 'open' if self._align_open_t is not None else 'fold'
         if self.state == State.APPROACH and self._opening_early(snap):
             return 'open'
         if self.state == State.PUSH:
@@ -617,7 +625,15 @@ class PushStateMachine:
         leg = self.legs[self.leg_i]
         w, done = rotate_to(snap.pose[2], leg.heading, w_max=self.p.w_max * 0.6)
         if not done:
+            self._align_open_t = None
             return 0.0, w
+        # Facing the object and standing still: now open the claws, and wait until they are
+        # fully open before driving in (they swing slowly, so nothing gets hit).
+        if self._align_open_t is None:
+            self._align_open_t = snap.t
+            self.message = f'leg {self.leg_i + 1}: opening the claws'
+        if snap.t - self._align_open_t < self.p.open_time:
+            return 0.0, 0.0
         obj = self.object_estimate(snap)
         if (obj is not None and dist(obj, leg.obj_start) > self.p.replan_distance
                 and self.replans < self.p.max_replans):
@@ -633,6 +649,7 @@ class PushStateMachine:
             return 0.0, 0.0
         self._push_start_t = snap.t
         self._push_progress = 0.0
+        self._align_open_t = None
         self._set(State.PUSH, f'leg {self.leg_i + 1}: pushing')
         return 0.0, 0.0
 
