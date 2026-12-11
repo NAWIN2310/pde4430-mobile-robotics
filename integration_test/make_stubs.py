@@ -64,6 +64,7 @@ write('std_msgs/msg.py', '''
     Header = make('Header', {'stamp': Time, 'frame_id': ''})
     Bool = make('Bool', {'data': False})
     String = make('String', {'data': ''})
+    Float64 = make('Float64', {'data': 0.0})
     Empty = make('Empty', {})
     ColorRGBA = make('ColorRGBA', {'r': 0.0, 'g': 0.0, 'b': 0.0, 'a': 0.0})
 ''')

@@ -9,6 +9,7 @@ Subscribes:
 Publishes:
     cmd_vel_auto       (geometry_msgs/Twist)    to cmd_vel_safety (teleop always overrides)
     autonomy/status    (std_msgs/String)        "STATE | target | message"
+    gripper/command    (std_msgs/String)        claw mode while autonomy runs: fold|open|grip|guide
     autonomy/plan      (visualization_msgs/MarkerArray)  route and push legs for RViz
 
 Autonomy switches itself off when the state machine finishes (DONE, BLOCKED or
@@ -72,6 +73,8 @@ class PushControllerNode(Node):
         self.pub_cmd = self.create_publisher(Twist, 'cmd_vel_auto', 10)
         self.pub_status = self.create_publisher(String, 'autonomy/status', 10)
         self.pub_plan = self.create_publisher(MarkerArray, 'autonomy/plan', 10)
+        self.pub_gripper = self.create_publisher(String, 'gripper/command', 10)
+        self._last_gripper = None
         self.create_subscription(Odometry, 'odom', self._on_odom, 20)
         self.create_subscription(DetectionArray, 'world_model', self._on_world, 10)
         self.create_subscription(ScanSummary, 'scan_summary', self._on_scan, 10)
@@ -116,6 +119,7 @@ class PushControllerNode(Node):
                 return
             self.fsm.p = self._fsm_params()
             self.fsm.start(self.target)
+            self._last_gripper = None      # re-send the claw mode on start
             self.get_logger().info(f'autonomy ON, target {self.target}')
         elif not msg.data and self.enabled:
             self.fsm.stop()
@@ -146,6 +150,9 @@ class PushControllerNode(Node):
                             rear_min=self.rear_min, nearest_range=self.nearest[0],
                             nearest_angle=self.nearest[1] if math.isfinite(self.nearest[1]) else 0.0)
             v, w = self.fsm.step(snap)
+            if self.fsm.gripper != self._last_gripper:
+                self.pub_gripper.publish(String(data=self.fsm.gripper))
+                self._last_gripper = self.fsm.gripper
             cmd = Twist()
             cmd.linear.x, cmd.angular.z = float(v), float(w)
             self.pub_cmd.publish(cmd)

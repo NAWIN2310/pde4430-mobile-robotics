@@ -223,3 +223,42 @@ def test_real_world_default_layout_all_three():
     assert all(in_bay(label, sim.objects[label]) for label in DEFAULT), sim.objects
     assert sim.pillar_hits == 0
     assert not overlapping(sim.objects)
+
+
+# ---------------------------------------------------------------- claw gripper sequence
+
+def _claw_trace(label, objects):
+    """Run a delivery and record (state, gripper mode, distance backed, time) every step."""
+    sim = KinematicSim(objects, see_everything=True)
+    fsm = PushStateMachine(world_params())
+    fsm.start(label)
+    trace = []
+    while sim.t < 600:
+        sim.sense()
+        v, w = fsm.step(sim.snapshot())
+        trace.append((fsm.state, fsm.gripper, v))
+        sim.move(v, w)
+        sim.t += 0.05
+        if not fsm.active:
+            break
+    return fsm, trace
+
+
+@pytest.mark.parametrize('label,hold', [('small_sphere', 'grip'), ('cylinder', 'grip'),
+                                        ('large_sphere', 'guide')])
+def test_claw_sequence(label, hold):
+    fsm, trace = _claw_trace(label, {label: DEFAULT[label]})
+    assert fsm.state == State.DONE, fsm.message
+    modes_in = lambda st: {g for s, g, _ in trace if s == st}  # noqa: E731
+    assert modes_in(State.APPROACH) == {'fold'}          # compact while driving around
+    assert modes_in(State.ALIGN) == {'open'}
+    assert modes_in(State.PUSH) == {'open', hold}        # open, then hold once it reaches the plate
+    push = [g for s, g, _ in trace if s == State.PUSH]
+    assert push[0] == 'open' and push[-1] == hold
+    # Back-off: release (open) and stand still first, reverse, fold only at the end.
+    back = [(g, v) for s, g, v in trace if s == State.BACK_OFF]
+    assert back[0] == ('open', 0.0)
+    first_reverse = next(i for i, (_, v) in enumerate(back) if v < 0)
+    assert all(g == 'open' for g, _ in back[:first_reverse])
+    assert back[-1][0] == 'fold'
+    assert trace[-1][1] == 'fold'
