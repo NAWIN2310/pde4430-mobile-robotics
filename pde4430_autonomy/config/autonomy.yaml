@@ -21,6 +21,7 @@ push_controller:
     fold_clear: 0.35        # m reversed before folding the claws (tips must clear the object)
     open_early: 1.0         # m before the pre-push pose where the claws open (0 = only when lined up)
     open_side_clear: 0.30   # m; open early only if both lidar sides are at least this clear
+    open_clear: 0.60        # m; ...and the object is at least this far away (claws would bat it)
     search_speed: 0.4       # rad/s
     search_turns: 1.0       # full turns at each search spot
     # Lookout points in the odom frame (start pose = origin, x forward, y left), flattened

@@ -6,6 +6,7 @@ import random
 import pytest
 
 from kinematic_sim import KinematicSim, in_bay, overlapping, world_params
+from pde4430_autonomy.core.geometry import dist
 from pde4430_autonomy.core.push_fsm import PushStateMachine, State
 
 # Default object positions in the assessment_bay world (README of the world package).
@@ -281,3 +282,24 @@ def test_claws_open_early_only_near_prepush():
     assert fsm._opening_early(snap)
     snap.left_min = 0.2                                # ...but not with a pillar alongside
     assert not fsm._opening_early(snap)
+
+
+def test_claws_do_not_start_opening_next_to_the_object():
+    fsm = PushStateMachine(world_params())
+    fsm.start('small_sphere')
+    sim = KinematicSim({'small_sphere': DEFAULT['small_sphere']}, see_everything=True)
+    while fsm.state != State.APPROACH and sim.t < 60:
+        sim.sense(); v, w = fsm.step(sim.snapshot()); sim.move(v, w); sim.t += 0.05
+    snap = sim.snapshot()
+    snap.left_min = snap.right_min = 2.0
+    obj = fsm.object_estimate(snap)
+    pre = fsm.legs[fsm.leg_i].prepush
+    snap.pose = (pre[0], pre[1], 0.0)
+    fsm.gripper = 'fold'
+    # Put the robot 0.4 m from the ball, still near the pre-push pose: must stay folded.
+    fsm.p.open_early = 5.0               # "near the pre-push pose" for sure
+    snap.pose = (obj[0] - 0.4, obj[1], 0.0)
+    assert dist(snap.pose[:2], pre) <= fsm.p.open_early
+    assert not fsm._opening_early(snap)
+    fsm.gripper = 'open'                 # already open: stays open
+    assert fsm._opening_early(snap)

@@ -41,6 +41,7 @@ strip_detector:
 gripper_controller:
   ros__parameters:
     initial_mode: fold
+    max_rate: 1.2            # rad/s claw swing speed (slow, so a swinging claw cannot bat a ball away)
     angles:                  # claw joint targets (rad): 0 = folded, positive = open
       fold: 0.0
       open: 1.60

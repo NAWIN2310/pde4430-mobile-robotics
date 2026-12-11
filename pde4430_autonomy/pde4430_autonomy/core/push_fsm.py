@@ -106,6 +106,8 @@ class Params:
     fold_clear: float = 0.35        # m reversed before folding (claw tips must clear the object)
     open_early: float = 1.0         # m from the pre-push pose at which the claws open during APPROACH
     open_side_clear: float = 0.30   # ...only if nothing is this close on either side (open span 0.76 m)
+    open_clear: float = 0.60        # ...and the object's edge is at least this far from the robot
+                                    # (claw tips sweep up to 0.39 m ahead while opening)
     search_speed: float = 0.4       # rad/s
     search_turns: float = 1.0       # full turns at each search spot
     # Lookout points (odom frame, i.e. relative to the start pose: x forward, y left).
@@ -492,12 +494,19 @@ class PushStateMachine:
         """Open the claws on the last stretch of the approach, before lining up.
 
         Only near the pre-push pose (the claws stay folded for the long drive between
-        pillars) and only when both sides are clear enough for the 0.76 m open span.
+        pillars), only when both sides are clear enough for the 0.76 m open span, and only
+        while the object is outside the claws' sweep.
         """
         if not self.legs or self.leg_i >= len(self.legs):
             return False
         near = dist(snap.pose[:2], self.legs[self.leg_i].prepush) <= self.p.open_early
         clear = min(snap.left_min, snap.right_min) > self.p.open_side_clear
+        obj = self.object_estimate(snap)
+        if obj is not None:
+            # Never start swinging the claws open with the object inside their sweep: the
+            # tips would bat it away. Once open they stay open (see _gripper_mode).
+            if dist(snap.pose[:2], obj) - OBJECTS[self.target].radius < self.p.open_clear:
+                return self.gripper == 'open'
         return near and clear
 
     def _search(self, snap):

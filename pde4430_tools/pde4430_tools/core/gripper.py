@@ -22,3 +22,16 @@ def target_for(mode: str, modes: dict = None) -> float:
     if mode not in modes:
         raise ValueError(f'unknown gripper mode {mode!r}; use one of {sorted(modes)}')
     return min(UPPER, max(LOWER, float(modes[mode])))
+
+
+def step_toward(current: float, target: float, max_rate: float, dt: float) -> float:
+    """Move a commanded angle toward its target by at most max_rate * dt.
+
+    A step change of target makes Gazebo's position controller swing the claw at full
+    torque, and a claw tip swinging past a ball bats it away. Ramping the command keeps
+    every swing slow, so a claw that meets an object nudges it instead.
+    """
+    step = max_rate * dt
+    if abs(target - current) <= step:
+        return target
+    return current + step if target > current else current - step

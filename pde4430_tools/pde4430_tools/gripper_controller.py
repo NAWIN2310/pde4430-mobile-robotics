@@ -7,15 +7,17 @@ Publishes:
                                                              to Gazebo's JointPositionController
     gripper/state (std_msgs/String)    current mode, re-published at 2 Hz
 
-Targets are re-sent at 2 Hz so a claw that was pushed open by an object is driven back,
-and so Gazebo receives the command even if it started after this node.
+The command moves toward the mode's angle at max_rate (rad/s, 20 Hz updates), so the
+claws swing slowly and cannot bat an object away. Once there, the target is re-sent at
+2 Hz so a claw that was pushed open by an object is driven back, and so Gazebo receives
+the command even if it started after this node.
 """
 
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Float64, String
 
-from pde4430_tools.core.gripper import MODES, target_for
+from pde4430_tools.core.gripper import MODES, step_toward, target_for
 
 
 class GripperControllerNode(Node):
@@ -24,13 +26,16 @@ class GripperControllerNode(Node):
         for mode, angle in MODES.items():
             self.declare_parameter(f'angles.{mode}', angle)
         self.declare_parameter('initial_mode', 'fold')
+        self.declare_parameter('max_rate', 1.2)      # rad/s claw swing speed
         self.mode = self.get_parameter('initial_mode').value
+        self.cmd = target_for(self.mode, self._angles())
+        self._last_sent = None
 
         self.pub_left = self.create_publisher(Float64, 'claw_left/cmd_pos', 10)
         self.pub_right = self.create_publisher(Float64, 'claw_right/cmd_pos', 10)
         self.pub_state = self.create_publisher(String, 'gripper/state', 10)
         self.create_subscription(String, 'gripper/command', self._on_command, 10)
-        self.create_timer(0.5, self._send)
+        self.create_timer(0.05, self._tick)
         self.get_logger().info(f'gripper_controller ready ({self.mode})')
 
     def _angles(self) -> dict:
@@ -46,13 +51,18 @@ class GripperControllerNode(Node):
         if mode != self.mode:
             self.get_logger().info(f'gripper: {self.mode} -> {mode}')
         self.mode = mode
-        self._send()
 
-    def _send(self):
-        angle = target_for(self.mode, self._angles())
-        self.pub_left.publish(Float64(data=angle))
-        self.pub_right.publish(Float64(data=angle))
-        self.pub_state.publish(String(data=self.mode))
+    def _tick(self):
+        """20 Hz: ramp the command; publish while moving, and every 0.5 s once settled."""
+        target = target_for(self.mode, self._angles())
+        moving = self.cmd != target
+        self.cmd = step_toward(self.cmd, target, float(self.get_parameter('max_rate').value), 0.05)
+        now = self.get_clock().now().nanoseconds * 1e-9
+        if moving or self._last_sent is None or now - self._last_sent >= 0.5:
+            self.pub_left.publish(Float64(data=float(self.cmd)))
+            self.pub_right.publish(Float64(data=float(self.cmd)))
+            self.pub_state.publish(String(data=self.mode))
+            self._last_sent = now
 
 
 def main(args=None):
