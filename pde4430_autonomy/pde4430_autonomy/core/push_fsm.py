@@ -684,11 +684,11 @@ class PushStateMachine:
         v, w, progress, _ = follow_line(snap.pose, leg.prepush, leg.u, self.p.push_speed)
         self._push_progress = progress
         remaining = length - progress
-        if remaining <= 0.0 and self._carry_on():
+        if remaining <= self._turn_lead() and self._carry_on():
             self.leg_i += 1
             self._set(State.TURN, f'leg {self.leg_i + 1}/{len(self.legs)}: turning with the {self.target} held')
             return self._carry_speed(), 0.0
-        if remaining <= 0.0:
+        if remaining <= 0.0 and not self._carry_on():
             self.predictions[self.target] = (leg.obj_end[0], leg.obj_end[1], snap.t)
             self._back_start = snap.pose[:2]
             self._back_t0 = snap.t
@@ -715,29 +715,49 @@ class PushStateMachine:
                 return 0.0, 0.0
         return v, w
 
+    def _turn_lead(self) -> float:
+        """How early to start the arc turn with the large sphere, so the arc ends on the next
+        leg's line instead of overshooting past it (a fillet: R * tan(turn / 2))."""
+        if self.target != 'large_sphere' or self.leg_i + 1 >= len(self.legs):
+            return 0.0
+        # The robot drives the same lines as the sphere, `seated` behind it, so its arc must
+        # start R*tan(turn/2) before the corner; `remaining` is measured to push_end, which is
+        # already `seated` before the corner. Negative = keep going a little past push_end.
+        u1, u2 = self.legs[self.leg_i].u, self.legs[self.leg_i + 1].u
+        turn = abs(math.atan2(cross(u1, u2), dot(u1, u2)))
+        fillet = self.p.carry_arc_radius * math.tan(turn / 2.0)
+        return max(-0.4, min(fillet - OBJECTS[self.target].seated, 0.8))
+
     def _carry_on(self) -> bool:
         """Keep hold of the object and turn onto the next leg instead of letting go."""
         return bool(self.p.carry_through) and self.leg_i + 1 < len(self.legs)
 
     def _turn(self, snap):
-        """Turn on the spot with the object gripped, then push along the next leg."""
+        """Turn onto the next leg while still holding the object, then push along it."""
         leg = self.legs[self.leg_i]
-        heading = math.atan2(leg.obj_end[1] - snap.pose[1], leg.obj_end[0] - snap.pose[0])
+        seated = OBJECTS[self.target].seated
         if self.target == 'large_sphere':
-            # Drive a gentle arc: keep pushing forward while turning.
+            # Drive a gentle arc onto the next leg's line (started early, see _turn_lead), then
+            # push along that same line: follow_line removes any small sideways error, so the
+            # sphere and robot enter the bay square to the opening.
             v = self.p.carry_arc_speed
-            w, done = rotate_to(snap.pose[2], heading, w_max=v / self.p.carry_arc_radius)
+            w, done = rotate_to(snap.pose[2], leg.heading, w_max=v / self.p.carry_arc_radius,
+                                tol=0.05)
             if not done:
                 return v, w
-        else:
-            w, done = rotate_to(snap.pose[2], heading, w_max=self.p.carry_turn_speed)
-            if not done:
-                return 0.0, w
+            self._push_start_t = snap.t
+            self._push_progress = self.p.standoff
+            self._set(State.PUSH, f'leg {self.leg_i + 1}: pushing (still holding the {self.target})')
+            return v, 0.0
+        # Small objects are gripped: turn on the spot to face the slot.
+        heading = math.atan2(leg.obj_end[1] - snap.pose[1], leg.obj_end[0] - snap.pose[0])
+        w, done = rotate_to(snap.pose[2], heading, w_max=self.p.carry_turn_speed)
+        if not done:
+            return 0.0, w
         # The object turned with the robot: it is now just in front of the pusher plate.
-        seated = OBJECTS[self.target].seated
-        start = (snap.pose[0] + seated * math.cos(snap.pose[2]),
-                 snap.pose[1] + seated * math.sin(snap.pose[2]))
-        self.legs[self.leg_i] = self._make_leg(start, leg.obj_end)
+        held = (snap.pose[0] + seated * math.cos(snap.pose[2]),
+                snap.pose[1] + seated * math.sin(snap.pose[2]))
+        self.legs[self.leg_i] = self._make_leg(held, leg.obj_end)
         self._push_start_t = snap.t
         self._push_progress = self.p.standoff
         self._set(State.PUSH, f'leg {self.leg_i + 1}: pushing (still holding the {self.target})')
