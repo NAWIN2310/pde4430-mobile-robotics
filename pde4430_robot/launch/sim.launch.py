@@ -73,6 +73,12 @@ def generate_launch_description():
         output='screen',
     )
 
+    # Wheel odometry + IMU gyro -> /odom and the odom->base_footprint TF.
+    odom_fusion = Node(
+        package='pde4430_tools', executable='odom_fusion', name='odom_fusion',
+        parameters=[use_sim_time], output='screen',
+    )
+
     tools = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(PathJoinSubstitution(
             [FindPackageShare('pde4430_tools'), 'launch', 'tools.launch.py'])),
@@ -89,4 +95,4 @@ def generate_launch_description():
     # Give Gazebo a few seconds to load the world before spawning and starting nodes.
     delayed = TimerAction(period=3.0, actions=[spawn, tools, autonomy])
 
-    return LaunchDescription(args + [world, robot_state_publisher, bridge, delayed])
+    return LaunchDescription(args + [world, robot_state_publisher, bridge, odom_fusion, delayed])

@@ -77,13 +77,19 @@ write('geometry_msgs/msg.py', '''
     Pose = make('Pose', {'position': Point, 'orientation': Quaternion})
     PoseWithCovariance = make('PoseWithCovariance', {'pose': Pose, 'covariance': [0.0] * 36})
     Twist = make('Twist', {'linear': Vector3, 'angular': Vector3})
+    TwistWithCovariance = make('TwistWithCovariance', {'twist': Twist, 'covariance': [0.0] * 36})
+    Transform = make('Transform', {'translation': Vector3, 'rotation': Quaternion})
+    from std_msgs.msg import Header
+    TransformStamped = make('TransformStamped', {'header': Header, 'child_frame_id': '',
+                                                 'transform': Transform})
 ''')
 write('nav_msgs/__init__.py', '')
 write('nav_msgs/msg.py', '''
     from msgbase import make
     from std_msgs.msg import Header
-    from geometry_msgs.msg import PoseWithCovariance
-    Odometry = make('Odometry', {'header': Header, 'child_frame_id': '', 'pose': PoseWithCovariance})
+    from geometry_msgs.msg import PoseWithCovariance, TwistWithCovariance
+    Odometry = make('Odometry', {'header': Header, 'child_frame_id': '', 'pose': PoseWithCovariance,
+                                 'twist': TwistWithCovariance})
 ''')
 write('sensor_msgs/__init__.py', '')
 write('sensor_msgs/msg.py', '''
@@ -91,6 +97,9 @@ write('sensor_msgs/msg.py', '''
     from std_msgs.msg import Header
     Image = make('Image', {'header': Header, 'height': 0, 'width': 0, 'encoding': '',
                            'is_bigendian': 0, 'step': 0, 'data': b''})
+    from geometry_msgs.msg import Vector3, Quaternion
+    Imu = make('Imu', {'header': Header, 'orientation': Quaternion, 'angular_velocity': Vector3,
+                       'linear_acceleration': Vector3})
     CameraInfo = make('CameraInfo', {'header': Header, 'k': [0.0] * 9})
     LaserScan = make('LaserScan', {'header': Header, 'angle_min': 0.0, 'angle_max': 0.0,
                                    'angle_increment': 0.0, 'range_min': 0.0, 'range_max': 0.0,
@@ -105,6 +114,13 @@ write('visualization_msgs/msg.py', '''
                              'pose': Pose, 'scale': Vector3, 'color': ColorRGBA, 'points': list},
                   {'ARROW': 0, 'SPHERE': 2, 'CYLINDER': 3, 'LINE_STRIP': 4, 'ADD': 0, 'DELETE': 2})
     MarkerArray = make('MarkerArray', {'markers': list})
+''')
+write('tf2_ros/__init__.py', '''
+    class TransformBroadcaster:
+        def __init__(self, node):
+            self.sent = []
+        def sendTransform(self, tf):
+            self.sent.append(tf)
 ''')
 write('rcl_interfaces/__init__.py', '')
 write('rcl_interfaces/msg.py', '''

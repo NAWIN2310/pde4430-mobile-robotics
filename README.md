@@ -101,6 +101,7 @@ Reset the objects without restarting Gazebo:
 | Also handle a 0.2 m sphere and an upright 0.4 m cylinder | In *grip* mode the claws close past the object's centre and hold it against the plate. Their torque is capped at 3 N·m (about 12 N at the contact), so they squeeze gently. The plate starts 0.01 m above the floor, so the small sphere cannot pass under it. The push on the cylinder acts at about 0.17 m, below its centre of mass (0.2 m), so it does not tip: tipping needs μ·h > r. |
 | Objects are moved by contact only | Claws are ordinary revolute joints driven by Gazebo's `JointPositionController`. Nothing is attached or teleported. |
 | Drive around obstacles | Claws *fold* into a compact V while driving, *open* (0.76 m mouth) only when lined up behind an object. |
+| Know which way it faces | IMU (gyro) on the chassis. Wheel odometry alone drifted about 45° in a minute of searching (the wheels slip when spinning on the spot), which sent a push across the arena; the gyro measures the turn directly. |
 | See the bay walls with a laser | 2D lidar at 0.46 m: below the 0.5 m bay walls, above the claws (0.31 m). A camera pole behind it hides only the rear 28°, so the scan covers ±166°. |
 | See the floor strip and objects | Camera at 0.58 m pitched 29° down (640 × 480, 69° HFOV). |
 | Drive precisely while pushing | Differential drive (wheel separation 0.33 m, radius 0.05 m). Two ball casters, with the centre of mass close to the axle. |
@@ -155,8 +156,9 @@ flowchart LR
     BR -- /scan --> SM[scan_monitor]
     BR -- /camera/image_raw --> SD[strip_detector]
     BR -- /camera/image_raw<br>/camera/camera_info --> OD[object_detector]
-    BR -- /odom --> WM[world_model]
-    BR -- /odom --> PC[push_controller]
+    BR -- /wheel_odom<br>/imu --> OF[odom_fusion]
+    OF -- /odom, TF --> WM[world_model]
+    OF -- /odom --> PC[push_controller]
 
     SM -- /scan_summary --> SAF[cmd_vel_safety]
     SM -- /scan_summary --> PC
@@ -187,6 +189,7 @@ go through it, and a non-zero teleop command always wins.
 |---|---|---|---|---|
 | `teleop_keyboard` | tools | `scan_summary`, `strip_detection`, `autonomy/status`, `gripper/state` | `cmd_vel_in`, `estop`, `autonomy/enable`, `autonomy/target`, `gripper/command` | Sticky-key driving, speed scaling, precision mode, e-stop, autonomy control, live status line |
 | `cmd_vel_safety` | tools | `cmd_vel_in`, `cmd_vel_auto`, `estop`, `scan_summary` | `cmd_vel` | Picks the command source (teleop over autonomy), clamps speed, ramps acceleration, watchdog, e-stop, optional front slowdown |
+| `odom_fusion` | tools | `wheel_odom`, `imu` | `odom`, TF `odom → base_footprint` | Wheel distance + gyro heading, so wheel slip while spinning does not turn the map |
 | `gripper_controller` | tools | `gripper/command` | `claw_left/cmd_pos`, `claw_right/cmd_pos`, `gripper/state` | Turns a claw mode (fold/open/grip/guide) into joint targets; re-sends them at 2 Hz |
 | `scan_monitor` | tools | `scan` | `scan_summary`, `scan_markers` | Closest return per sector (front/left/right/rear); colour-coded arcs in RViz |
 | `strip_detector` | tools | `image` | `strip_detection`, `strip_debug_image`, `strip_mask` | Yellow strip: image offset, size and angle, for steering and display. HSV thresholds can be tuned live |
@@ -209,7 +212,8 @@ and `visualization_msgs/MarkerArray`.
 
 ### Frames
 
-`odom → base_footprint` comes from the DiffDrive system (wheel odometry). `base_footprint
+`odom → base_footprint` comes from `odom_fusion`: distance from the DiffDrive wheel
+odometry (`/wheel_odom`), heading from integrating the IMU gyro (`/imu`). `base_footprint
 → base_link → {wheels, pusher, left_claw, right_claw, lidar_link, camera_link → camera_optical_frame}` comes from
 `robot_state_publisher`. The world model and all plans are in `odom`.
 
@@ -309,7 +313,7 @@ stateDiagram-v2
 * Autonomy switches itself off on DONE, BLOCKED or FAILED, and the reason is shown in teleop.
 
 What the robot does **not** use: Gazebo pose topics, set-pose services or attachments.
-Only the camera, lidar and wheel odometry are used. Objects move only by contact with the pusher plate and claws.
+Only the camera, lidar, IMU and wheel odometry are used. Objects move only by contact with the pusher plate and claws.
 
 ---
 
@@ -336,7 +340,7 @@ Only the camera, lidar and wheel odometry are used. Objects move only by contact
 
 | Node | What it gives | Why it fits |
 |---|---|---|
-| `ros_gz_bridge/parameter_bridge` | Converts Gazebo transport messages to ROS 2 (`cmd_vel`, `odom`, `tf`, `joint_states`, `scan`, camera, `clock`) | Gazebo Harmonic does not speak ROS; the bridge is the standard connection. Ground-truth pose topics are deliberately **not** bridged. |
+| `ros_gz_bridge/parameter_bridge` | Converts Gazebo transport messages to ROS 2 (`cmd_vel`, `wheel_odom`, `imu`, `joint_states`, `scan`, camera, claw commands, `clock`) | Gazebo Harmonic does not speak ROS; the bridge is the standard connection. Ground-truth pose topics are deliberately **not** bridged. |
 | `ros_gz_sim/create` | Spawns the URDF from `robot_description` | The world package's documented spawn method |
 | `robot_state_publisher` | TF for the robot's links from the URDF and joint states | Needed for RViz and for sensor frames |
 | `rviz2` | Shows the scan, sector arcs, world model, plan and camera debug images outside Gazebo | Standard visualisation; the config is in `pde4430_tools/rviz/tools.rviz` |
@@ -387,8 +391,9 @@ only tested in Gazebo.
 
 * Obstacle avoidance uses only the lidar stop. The grey cylinders are not mapped, so a
   route through them ends in BLOCKED and the operator takes over.
-* Wheel odometry drifts slowly. Re-observing the bay before the final push limits the
-  effect, but long missions accumulate error.
+* Dead reckoning still drifts slowly (gyro heading is good; distance comes from the
+  wheels). Re-observing the bay before the final push limits the effect, but long
+  missions accumulate error.
 * Delivery order matters (large sphere first), and blocked push paths are reported, not
   solved.
 * Lookout points assume the 8 m arena described in the brief.
