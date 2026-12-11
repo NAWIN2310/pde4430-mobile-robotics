@@ -51,6 +51,11 @@ def generate_launch_description():
         remappings=[('image', LaunchConfiguration('image_topic'))],
         output='screen',
     )
+    gripper = Node(
+        package='pde4430_tools', executable='gripper_controller', name='gripper_controller',
+        parameters=[params, use_sim_time],
+        output='screen',
+    )
     rviz = Node(
         package='rviz2', executable='rviz2', name='rviz2',
         arguments=['-d', os.path.join(share, 'rviz', 'tools.rviz')],
@@ -58,4 +63,4 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration('use_rviz')),
     )
 
-    return LaunchDescription(args + [safety, scan_monitor, strip_detector, rviz])
+    return LaunchDescription(args + [safety, scan_monitor, strip_detector, gripper, rviz])

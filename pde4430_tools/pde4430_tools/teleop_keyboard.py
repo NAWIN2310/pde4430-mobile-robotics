@@ -5,10 +5,12 @@ Publishes:
     estop (std_msgs/Bool)             emergency stop latch
     autonomy/enable (std_msgs/Bool)   start/stop the push_controller (key m)
     autonomy/target (std_msgs/String) object to deliver (keys 1/2/3)
+    gripper/command (std_msgs/String) claw mode (keys o/g/h/f)
 Subscribes (for the status display only):
     scan_summary (pde4430_interfaces/ScanSummary)
     strip_detection (pde4430_interfaces/StripDetection)
     autonomy/status (std_msgs/String)
+    gripper/state (std_msgs/String)
 
 Any movement key while autonomy is running switches autonomy off: the operator
 always has the last word.
@@ -42,6 +44,7 @@ PDE4430 teleop  ------------------------------------------
    z   x   c        q/e/z/c : arcs      s or SPACE : stop
    +/- : linear speed x1.1 / x0.9      ]/[ : angular speed x1.1 / x0.9
    p   : precision mode (30% speed)    b   : toggle E-STOP
+   o/g/h/f : claws open / grip / hug (guide, for the big ball) / fold
    1/2/3 : target large sphere / small sphere / cylinder
    m   : start/stop autonomous delivery (any move key also stops it)
    CTRL-C : quit (robot stops)
@@ -56,6 +59,7 @@ MOVE_KEYS = {
 }
 
 TARGET_KEYS = {'1': 'large_sphere', '2': 'small_sphere', '3': 'cylinder'}
+GRIPPER_KEYS = {'o': 'open', 'g': 'grip', 'h': 'guide', 'f': 'fold'}
 # First word of autonomy/status when the push_controller is not driving.
 INACTIVE_STATES = ('OFF', 'IDLE', 'DONE', 'BLOCKED', 'FAILED')
 
@@ -80,6 +84,7 @@ class TeleopKeyboardNode(Node):
         self.scan = None
         self.strip = None
         self.autonomy_status = None
+        self.gripper_state = None
         self.target = 'large_sphere'
 
         self.pub_cmd = self.create_publisher(Twist, 'cmd_vel_in', 10)
@@ -89,6 +94,8 @@ class TeleopKeyboardNode(Node):
         self.pub_enable = self.create_publisher(Bool, 'autonomy/enable', 10)
         self.pub_target = self.create_publisher(String, 'autonomy/target', 10)
         self.create_subscription(String, 'autonomy/status', self._on_autonomy, 10)
+        self.pub_gripper = self.create_publisher(String, 'gripper/command', 10)
+        self.create_subscription(String, 'gripper/state', self._on_gripper, 10)
         self.create_timer(1.0 / float(self.get_parameter('rate').value), self._tick)
 
     def _on_scan(self, msg):
@@ -99,6 +106,9 @@ class TeleopKeyboardNode(Node):
 
     def _on_autonomy(self, msg):
         self.autonomy_status = msg.data
+
+    def _on_gripper(self, msg):
+        self.gripper_state = msg.data
 
     def autonomy_active(self) -> bool:
         if not self.autonomy_status:
@@ -112,6 +122,8 @@ class TeleopKeyboardNode(Node):
                 self.direction = MOVE_KEYS[key]
                 if self.autonomy_active():
                     self.pub_enable.publish(Bool(data=False))   # operator takes over
+            elif key in GRIPPER_KEYS:
+                self.pub_gripper.publish(String(data=GRIPPER_KEYS[key]))
             elif key in TARGET_KEYS:
                 self.target = TARGET_KEYS[key]
                 self.pub_target.publish(String(data=self.target))
@@ -167,9 +179,10 @@ class TeleopKeyboardNode(Node):
             strip_txt = 'strip: --'
         mode = 'E-STOP' if self.estop else ('PREC' if self.precision else 'norm')
         auto_txt = (self.autonomy_status or 'autonomy: not running')[:48]
+        claw_txt = f'claws {self.gripper_state}' if self.gripper_state else 'claws ?'
         line = (f'\r[{mode:6}] v {twist.linear.x:+.2f} w {twist.angular.z:+.2f} '
                 f'(max {self.lin_speed:.2f}/{self.ang_speed:.2f}) | {scan_txt} | {strip_txt} '
-                f'| {auto_txt}   ')
+                f'| {claw_txt} | {auto_txt}   ')
         sys.stdout.write(line)
         sys.stdout.flush()
 
