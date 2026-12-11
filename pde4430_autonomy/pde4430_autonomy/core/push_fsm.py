@@ -104,6 +104,8 @@ class Params:
     back_off: float = 0.4           # m reversed after each leg
     release_time: float = 0.6       # s standing still with claws opening before reversing
     fold_clear: float = 0.35        # m reversed before folding (claw tips must clear the object)
+    open_early: float = 1.0         # m from the pre-push pose at which the claws open during APPROACH
+    open_side_clear: float = 0.30   # ...only if nothing is this close on either side (open span 0.76 m)
     search_speed: float = 0.4       # rad/s
     search_turns: float = 1.0       # full turns at each search spot
     # Lookout points (odom frame, i.e. relative to the start pose: x forward, y left).
@@ -469,6 +471,8 @@ class PushStateMachine:
         """
         if self.state == State.ALIGN:
             return 'open'
+        if self.state == State.APPROACH and self._opening_early(snap):
+            return 'open'
         if self.state == State.PUSH:
             self._near_object = True
             if self._push_progress >= self.p.standoff - 0.03:
@@ -483,6 +487,18 @@ class PushStateMachine:
         # Anywhere else: fold, unless reversing was cut short and the object is still
         # right in front (folding would swing the claw tips into it).
         return 'open' if self._near_object else 'fold'
+
+    def _opening_early(self, snap: Snapshot) -> bool:
+        """Open the claws on the last stretch of the approach, before lining up.
+
+        Only near the pre-push pose (the claws stay folded for the long drive between
+        pillars) and only when both sides are clear enough for the 0.76 m open span.
+        """
+        if not self.legs or self.leg_i >= len(self.legs):
+            return False
+        near = dist(snap.pose[:2], self.legs[self.leg_i].prepush) <= self.p.open_early
+        clear = min(snap.left_min, snap.right_min) > self.p.open_side_clear
+        return near and clear
 
     def _search(self, snap):
         if self.object_estimate(snap) is not None and snap.bay is not None:
