@@ -23,7 +23,8 @@ push_controller:
                             # stopping and facing the object, the safest)
     carry_through: 1        # 1 = keep hold of the object and turn onto the next leg (no re-grab)
     carry_turn_speed: 0.30  # rad/s turning on the spot with a small object gripped
-    carry_arc_speed: 0.08   # m/s forward while turning with the large sphere hugged...
+    carry_arc_speed: 0.12   # m/s forward while turning with the large sphere hugged (= push_speed:
+                            # slowing down lets the rolling ball run ahead of the plate)...
     carry_arc_radius: 0.6   # m   ...on this radius, so it stays pressed on the plate
     back_off_final: 0.9     # m reversed after the last push, out through the opening
     open_time: 1.6          # s standing still while the claws open, before driving in

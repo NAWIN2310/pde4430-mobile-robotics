@@ -113,8 +113,9 @@ class Params:
     carry_through: int = 1          # 1 = keep gripping a small object and turn onto the next leg
                                     # (no release / re-approach between legs)
     carry_turn_speed: float = 0.30  # rad/s while turning on the spot with a small object gripped
-    carry_arc_speed: float = 0.08   # m/s forward while turning with the large sphere hugged: it
-    carry_arc_radius: float = 0.6   # m     stays pressed on the plate (turning on the spot flicks it off)
+    carry_arc_speed: float = 0.12   # m/s forward while turning with the large sphere hugged, the same
+                                    # as push_speed: any slow-down lets the rolling ball run ahead
+    carry_arc_radius: float = 0.6   # m (turning on the spot would flick the ball off the plate)
     back_off_final: float = 0.9     # m reversed after the last leg (out through the opening)
     open_time: float = 1.6          # s standing still while the claws open (they ramp at 1.2 rad/s)
     target_clear: float = 0.50      # m kept between the robot's centre line and the target's edge
@@ -686,7 +687,7 @@ class PushStateMachine:
         if remaining <= 0.0 and self._carry_on():
             self.leg_i += 1
             self._set(State.TURN, f'leg {self.leg_i + 1}/{len(self.legs)}: turning with the {self.target} held')
-            return 0.0, 0.0
+            return self._carry_speed(), 0.0
         if remaining <= 0.0:
             self.predictions[self.target] = (leg.obj_end[0], leg.obj_end[1], snap.t)
             self._back_start = snap.pose[:2]
@@ -694,7 +695,10 @@ class PushStateMachine:
             self._replan_after_backoff = False
             self._set(State.BACK_OFF, f'leg {self.leg_i + 1} complete: releasing and backing off')
             return 0.0, 0.0
-        v *= min(1.0, 0.3 + remaining / 0.2)    # ease off over the last 0.2 m
+        if not self._carry_on():
+            # Ease off over the last 0.2 m before letting go. Not when carrying on into a turn:
+            # a rolling ball does not slow down with the robot and would roll off the plate.
+            v *= min(1.0, 0.3 + remaining / 0.2)
 
         # Slip check: a fresh observation showing the object off to the side of the claws.
         tr = snap.objects.get(self.target)
@@ -737,7 +741,12 @@ class PushStateMachine:
         self._push_start_t = snap.t
         self._push_progress = self.p.standoff
         self._set(State.PUSH, f'leg {self.leg_i + 1}: pushing (still holding the {self.target})')
-        return 0.0, 0.0
+        return self._carry_speed(), 0.0
+
+    def _carry_speed(self) -> float:
+        """Forward speed through the turn: the large sphere is kept rolling, small objects
+        are gripped and turned on the spot."""
+        return self.p.carry_arc_speed if self.target == 'large_sphere' else 0.0
 
     def _back_off(self, snap):
         if snap.t - self._back_t0 < self.p.release_time:
