@@ -265,7 +265,7 @@ at most two straight pushes:
 2. **Leg 2:** stage point → the object's **slot** in the bay, straight along the bay normal.
 
 **Slots:** large sphere at the back centre (0.82 m deep); small sphere and cylinder side
-by side in front of it (0.25 m deep, ±0.22 m). All three fit, and each sits completely
+by side in front of it (0.40 m deep, ±0.22 m: deep enough that a small bounce on release cannot roll them back out). All three fit, and each sits completely
 past the strip. The large sphere must go first: once small objects are in the front row,
 there is no room for it to pass them.
 

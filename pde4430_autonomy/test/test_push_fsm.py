@@ -322,7 +322,11 @@ def test_small_objects_are_carried_through_both_legs(label):
     assert sum(1 for a, b in zip(states, states[1:]) if a != State.BACK_OFF and b == State.BACK_OFF) == 1
 
 
-def test_large_sphere_still_released_between_legs():
+def test_large_sphere_carried_through_on_an_arc():
+    """The large sphere is hugged (guide) through the turn, which is driven forward on an arc."""
     fsm, trace = _claw_trace('large_sphere', {'large_sphere': DEFAULT['large_sphere']})
     assert fsm.state == State.DONE, fsm.message
-    assert State.TURN not in {s for s, _, _ in trace}
+    turn = [(g, v) for s, g, v in trace if s == State.TURN]
+    if len(fsm.legs) == 2:
+        assert turn and all(g == 'guide' for g, _ in turn)
+        assert all(v > 0 for _, v in turn[1:-1])     # moving forward while turning

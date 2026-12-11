@@ -86,8 +86,12 @@ class Params:
     # Bay interior is 1.0 m wide and 1.2 m deep.
     slots: dict = field(default_factory=lambda: {
         'large_sphere': (0.82, 0.0),     # occupies depth 0.52-1.12 (back wall at 1.20)
-        'small_sphere': (0.25, -0.22),   # front row, one side: depth 0.15-0.35
-        'cylinder': (0.25, 0.22),        # front row, other side
+        # Front row, either side of the large sphere, deep enough (edge 0.30 m past the strip
+        # centre) that a small bounce on release cannot roll it back out. Centre distance to
+        # the large sphere is 0.47 m (0.07 m gap), and the robot (claws included, 0.42 m from
+        # the bay centre line) still fits between the walls.
+        'small_sphere': (0.40, -0.22),
+        'cylinder': (0.40, 0.22),
     })
     stage_distance: float = 0.9     # stage point: this far in front of the strip
     corridor: float = 0.08          # max sideways offset from the bay centre line to push straight in
@@ -108,7 +112,9 @@ class Params:
     fold_clear: float = 0.35        # m reversed before folding (claw tips must clear the object)
     carry_through: int = 1          # 1 = keep gripping a small object and turn onto the next leg
                                     # (no release / re-approach between legs)
-    carry_turn_speed: float = 0.30  # rad/s while turning with an object held
+    carry_turn_speed: float = 0.30  # rad/s while turning on the spot with a small object gripped
+    carry_arc_speed: float = 0.08   # m/s forward while turning with the large sphere hugged: it
+    carry_arc_radius: float = 0.6   # m     stays pressed on the plate (turning on the spot flicks it off)
     back_off_final: float = 0.9     # m reversed after the last leg (out through the opening)
     open_time: float = 1.6          # s standing still while the claws open (they ramp at 1.2 rad/s)
     target_clear: float = 0.50      # m kept between the robot's centre line and the target's edge
@@ -351,9 +357,13 @@ class PushStateMachine:
             pos = self.position(label, snap) if label != self.target else None
             if pos is None:
                 continue
-            reach = half + OBJECTS[label].radius
+            # The robot body (claws included) sweeps prepush -> push_end, staying behind the
+            # object; the object itself sweeps obj_start -> obj_end.
+            body_reach = half + OBJECTS[label].radius
+            obj_reach = OBJECTS[self.target].radius + OBJECTS[label].radius + 0.03
             for leg in self.legs:
-                if point_segment_distance(pos, leg.obj_start, leg.obj_end) < reach:
+                if (point_segment_distance(pos, leg.prepush, leg.push_end) < body_reach
+                        or point_segment_distance(pos, leg.obj_start, leg.obj_end) < obj_reach):
                     return label
         for ob in self.obstacles:
             for leg in self.legs:
@@ -491,7 +501,7 @@ class PushStateMachine:
             return 'open'
         if self.state == State.TURN:
             self._near_object = True
-            return 'grip'
+            return 'guide' if self.target == 'large_sphere' else 'grip'
         if self.state == State.PUSH:
             self._near_object = True
             if self._push_progress >= self.p.standoff - 0.03:
@@ -703,16 +713,22 @@ class PushStateMachine:
 
     def _carry_on(self) -> bool:
         """Keep hold of the object and turn onto the next leg instead of letting go."""
-        return (bool(self.p.carry_through) and self.target != 'large_sphere'
-                and self.leg_i + 1 < len(self.legs))
+        return bool(self.p.carry_through) and self.leg_i + 1 < len(self.legs)
 
     def _turn(self, snap):
         """Turn on the spot with the object gripped, then push along the next leg."""
         leg = self.legs[self.leg_i]
         heading = math.atan2(leg.obj_end[1] - snap.pose[1], leg.obj_end[0] - snap.pose[0])
-        w, done = rotate_to(snap.pose[2], heading, w_max=self.p.carry_turn_speed)
-        if not done:
-            return 0.0, w
+        if self.target == 'large_sphere':
+            # Drive a gentle arc: keep pushing forward while turning.
+            v = self.p.carry_arc_speed
+            w, done = rotate_to(snap.pose[2], heading, w_max=v / self.p.carry_arc_radius)
+            if not done:
+                return v, w
+        else:
+            w, done = rotate_to(snap.pose[2], heading, w_max=self.p.carry_turn_speed)
+            if not done:
+                return 0.0, w
         # The object turned with the robot: it is now just in front of the pusher plate.
         seated = OBJECTS[self.target].seated
         start = (snap.pose[0] + seated * math.cos(snap.pose[2]),
