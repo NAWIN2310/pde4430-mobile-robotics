@@ -21,6 +21,9 @@ push_controller:
     fold_clear: 0.35        # m reversed before folding the claws (tips must clear the object)
     open_early: 0.0         # m before the pre-push pose where the claws may open (0 = only after
                             # stopping and facing the object, the safest)
+    carry_through: 1        # 1 = hold a small object and turn onto the next leg (no re-grab)
+    carry_turn_speed: 0.30  # rad/s turning with an object held
+    back_off_final: 0.9     # m reversed after the last push, out through the opening
     open_time: 1.6          # s standing still while the claws open, before driving in
     target_clear: 0.50      # m kept from the target's edge while driving around it
     open_side_clear: 0.30   # m; open early only if both lidar sides are at least this clear

@@ -259,11 +259,13 @@ def test_claw_sequence(label, hold):
     assert modes_in(State.PUSH) == {'open', hold}        # open, then hold once it reaches the plate
     push = [g for s, g, _ in trace if s == State.PUSH]
     assert push[0] == 'open' and push[-1] == hold
-    # Back-off: release (open) and stand still first, reverse, fold only at the end.
+    # Back-off: let go and stand still first, reverse, fold only at the end. Small objects
+    # are released with a narrow opening (fits between the bay walls).
+    let_go = 'open' if label == 'large_sphere' else 'release'
     back = [(g, v) for s, g, v in trace if s == State.BACK_OFF]
-    assert back[0] == ('open', 0.0)
+    assert back[0] == (let_go, 0.0)
     first_reverse = next(i for i, (_, v) in enumerate(back) if v < 0)
-    assert all(g == 'open' for g, _ in back[:first_reverse])
+    assert all(g == let_go for g, _ in back[:first_reverse])
     assert back[-1][0] == 'fold'
     assert trace[-1][1] == 'fold'
 
@@ -305,3 +307,22 @@ def test_claws_do_not_start_opening_next_to_the_object():
     assert not fsm._opening_early(snap)
     fsm.gripper = 'open'                 # already open: stays open
     assert fsm._opening_early(snap)
+
+
+@pytest.mark.parametrize('label', ['small_sphere', 'cylinder'])
+def test_small_objects_are_carried_through_both_legs(label):
+    """Grab once, turn while holding at the stage point, push in: no second approach."""
+    fsm, trace = _claw_trace(label, {label: DEFAULT[label]})
+    assert fsm.state == State.DONE, fsm.message
+    states = [s for s, _, _ in trace]
+    if len(fsm.legs) == 2:
+        assert State.TURN in states
+        assert all(g == 'grip' for s, g, _ in trace if s == State.TURN)
+        assert states.count(State.ALIGN) and states[states.index(State.TURN):].count(State.APPROACH) == 0
+    assert sum(1 for a, b in zip(states, states[1:]) if a != State.BACK_OFF and b == State.BACK_OFF) == 1
+
+
+def test_large_sphere_still_released_between_legs():
+    fsm, trace = _claw_trace('large_sphere', {'large_sphere': DEFAULT['large_sphere']})
+    assert fsm.state == State.DONE, fsm.message
+    assert State.TURN not in {s for s, _, _ in trace}

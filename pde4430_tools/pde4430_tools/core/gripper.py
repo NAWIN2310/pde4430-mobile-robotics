@@ -11,6 +11,7 @@ MODES = {
     'open': 1.60,   # 0.76 m wide mouth, used to take an object
     'grip': 0.10,   # closes past a 0.1 m object's centre; the torque limit makes it a gentle squeeze
     'guide': 1.33,  # runs along the large sphere's sides with ~2 cm play
+    'release': 0.60,  # just wide enough to let go of a small object; fits inside the bay
 }
 
 LOWER, UPPER = 0.0, 1.75   # joint limits in the URDF

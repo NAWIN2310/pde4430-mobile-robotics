@@ -52,6 +52,7 @@ class State(str, Enum):
     APPROACH = 'APPROACH'
     ALIGN = 'ALIGN'
     PUSH = 'PUSH'
+    TURN = 'TURN'            # holding the object in the claws, turning onto the next leg
     BACK_OFF = 'BACK_OFF'
     AVOID = 'AVOID'
     DONE = 'DONE'
@@ -104,6 +105,10 @@ class Params:
     back_off: float = 0.4           # m reversed after each leg
     release_time: float = 0.6       # s standing still with claws opening before reversing
     fold_clear: float = 0.35        # m reversed before folding (claw tips must clear the object)
+    carry_through: int = 1          # 1 = keep gripping a small object and turn onto the next leg
+                                    # (no release / re-approach between legs)
+    carry_turn_speed: float = 0.30  # rad/s while turning with an object held
+    back_off_final: float = 0.9     # m reversed after the last leg (out through the opening)
     open_time: float = 1.6          # s standing still while the claws open (they ramp at 1.2 rad/s)
     target_clear: float = 0.50      # m kept between the robot's centre line and the target's edge
                                     # while driving around it (folded half-width 0.24 + margin)
@@ -465,7 +470,7 @@ class PushStateMachine:
         """Advance the state machine and return the velocity command (v, w)."""
         handler = {
             State.SEARCH: self._search, State.PLAN: self._plan, State.APPROACH: self._approach,
-            State.ALIGN: self._align, State.PUSH: self._push, State.BACK_OFF: self._back_off,
+            State.ALIGN: self._align, State.PUSH: self._push, State.TURN: self._turn, State.BACK_OFF: self._back_off,
             State.AVOID: self._avoid,
         }.get(self.state)
         cmd = (0.0, 0.0) if handler is None else handler(snap)
@@ -483,6 +488,9 @@ class PushStateMachine:
             return 'open' if self._align_open_t is not None else 'fold'
         if self.state == State.APPROACH and self._opening_early(snap):
             return 'open'
+        if self.state == State.TURN:
+            self._near_object = True
+            return 'grip'
         if self.state == State.PUSH:
             self._near_object = True
             if self._push_progress >= self.p.standoff - 0.03:
@@ -493,7 +501,9 @@ class PushStateMachine:
             if backed >= self.p.fold_clear:
                 self._near_object = False
                 return 'fold'
-            return 'open'
+            # Let go of a small object by opening only a little: a fully open claw (0.76 m)
+            # would hit the bay walls. The large sphere is in the middle slot: open is fine.
+            return 'open' if self.target == 'large_sphere' else 'release'
         # Anywhere else: fold, unless reversing was cut short and the object is still
         # right in front (folding would swing the claw tips into it).
         return 'open' if self._near_object else 'fold'
@@ -662,6 +672,10 @@ class PushStateMachine:
         v, w, progress, _ = follow_line(snap.pose, leg.prepush, leg.u, self.p.push_speed)
         self._push_progress = progress
         remaining = length - progress
+        if remaining <= 0.0 and self._carry_on():
+            self.leg_i += 1
+            self._set(State.TURN, f'leg {self.leg_i + 1}/{len(self.legs)}: turning with the {self.target} held')
+            return 0.0, 0.0
         if remaining <= 0.0:
             self.predictions[self.target] = (leg.obj_end[0], leg.obj_end[1], snap.t)
             self._back_start = snap.pose[:2]
@@ -686,11 +700,37 @@ class PushStateMachine:
                 return 0.0, 0.0
         return v, w
 
+    def _carry_on(self) -> bool:
+        """Keep hold of the object and turn onto the next leg instead of letting go."""
+        return (bool(self.p.carry_through) and self.target != 'large_sphere'
+                and self.leg_i + 1 < len(self.legs))
+
+    def _turn(self, snap):
+        """Turn on the spot with the object gripped, then push along the next leg."""
+        leg = self.legs[self.leg_i]
+        heading = math.atan2(leg.obj_end[1] - snap.pose[1], leg.obj_end[0] - snap.pose[0])
+        w, done = rotate_to(snap.pose[2], heading, w_max=self.p.carry_turn_speed)
+        if not done:
+            return 0.0, w
+        # The object turned with the robot: it is now just in front of the pusher plate.
+        seated = OBJECTS[self.target].seated
+        start = (snap.pose[0] + seated * math.cos(snap.pose[2]),
+                 snap.pose[1] + seated * math.sin(snap.pose[2]))
+        self.legs[self.leg_i] = self._make_leg(start, leg.obj_end)
+        self._push_start_t = snap.t
+        self._push_progress = self.p.standoff
+        self._set(State.PUSH, f'leg {self.leg_i + 1}: pushing (still holding the {self.target})')
+        return 0.0, 0.0
+
     def _back_off(self, snap):
         if snap.t - self._back_t0 < self.p.release_time:
             return 0.0, 0.0                    # claws opening: let go before reversing
-        if (dist(snap.pose[:2], self._back_start) < self.p.back_off
-                and self._clear_behind(snap)):
+        final = not self._replan_after_backoff and self.leg_i + 1 >= len(self.legs)
+        # Reverse straight back along the push line (the way the robot came, so it is clear).
+        # Only the rear sector stops it: inside the bay the walls are close beside the robot.
+        limit = self.p.back_off_final if final else self.p.back_off
+        clear = snap.rear_min > self.p.rear_stop if final else self._clear_behind(snap)
+        if dist(snap.pose[:2], self._back_start) < limit and clear:
             return -0.1, 0.0
         if self._replan_after_backoff:
             self._set(State.PLAN, 'replanning')
