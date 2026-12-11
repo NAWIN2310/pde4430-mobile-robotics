@@ -103,7 +103,8 @@ class Params:
     max_avoid: int = 6              # avoidance attempts per target before BLOCKED
     push_front_stop: float = 0.15   # lidar front distance that blocks PUSH (wall contact)
     back_off: float = 0.4           # m reversed after each leg
-    release_time: float = 0.6       # s standing still with claws opening before reversing
+    release_time: float = 1.5       # s standing still with claws opening before reversing
+                                    # (they ramp at 1.2 rad/s; reversing early drags the object)
     fold_clear: float = 0.35        # m reversed before folding (claw tips must clear the object)
     carry_through: int = 1          # 1 = keep gripping a small object and turn onto the next leg
                                     # (no release / re-approach between legs)

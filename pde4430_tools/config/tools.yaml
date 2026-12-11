@@ -47,4 +47,4 @@ gripper_controller:
       open: 1.60
       grip: 0.10             # past contact on a 0.1 m object; torque limit = gentle squeeze
       guide: 1.33            # along the large sphere's sides, ~2 cm play
-      release: 0.60          # lets go of a small object without hitting the bay walls
+      release: 0.90          # lets go of a small object cleanly without hitting the bay walls

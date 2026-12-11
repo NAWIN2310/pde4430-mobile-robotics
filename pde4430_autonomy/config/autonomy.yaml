@@ -17,7 +17,7 @@ push_controller:
     obstacle_stop: 0.55     # m lidar front distance that triggers avoidance (plough tips 0.42 m ahead of lidar)
     push_front_stop: 0.15   # m lidar front distance that stops PUSH
     back_off: 0.4           # m reversed after each push leg
-    release_time: 0.6       # s standing still while the claws open, before reversing
+    release_time: 1.5       # s standing still while the claws open, before reversing
     fold_clear: 0.35        # m reversed before folding the claws (tips must clear the object)
     open_early: 0.0         # m before the pre-push pose where the claws may open (0 = only after
                             # stopping and facing the object, the safest)
