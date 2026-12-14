@@ -415,3 +415,26 @@ def test_ghost_pillars_on_the_bay_corners_are_ignored():
         sim.sense(); v, w = fsm.step(sim.snapshot()); sim.move(v, w); sim.t += 0.05
     assert fsm.state == State.DONE, fsm.message
     assert in_bay('cylinder', sim.objects['cylinder'])
+
+
+@pytest.mark.parametrize('start', [(0.15, 0.9, math.pi), (0.3, 0.7, -math.pi / 2),
+                                   (-0.4, 1.1, 2.36), (-0.15, 0.9, math.pi)])
+def test_cylinder_after_the_small_sphere_does_not_stop_at_the_bay_wall(start):
+    """Gazebo: after blue and red were in, the cylinder run stopped at the front end of the
+    bay's side wall ('obstacle 0.54 m ahead and no way around'): the route cut past the wall
+    end. Routes now keep clear of the bay walls and pillar-to-wall gaps, and fall back to a
+    grid search when the simple detour is not clear."""
+    pillars = [(-1.5, 1.2, .15), (1, -1.5, .25), (1.8, 1, .1), (-1.2, -0.8, .175),
+               (-2.6, 0.6, .2), (-2.8, -2.5, .125), (2.5, -2, .225), (-0.5, -3.2, .15),
+               (3, 1.5, .175)]
+    sim = KinematicSim(dict(DEFAULT), noise=0.02, seed=1, pillars=pillars, bay_walls=True)
+    fsm = PushStateMachine(world_params())
+    fsm.obstacles = [(x, y) for x, y, _ in pillars]
+    sim.objects['large_sphere'] = [0.0, 2.48]
+    sim.objects['small_sphere'] = [-0.19, 1.95]
+    sim.pose = list(start)
+    sim.run(fsm, 'cylinder', t_max=600)
+    assert fsm.state == State.DONE, fsm.message
+    assert in_bay('cylinder', sim.objects['cylinder'])
+    assert sim.robot_wall_hits == 0
+    assert sim.pillar_hits == 0

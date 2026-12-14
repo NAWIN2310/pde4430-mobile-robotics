@@ -43,6 +43,7 @@ import math
 
 from .controllers import drive_to, follow_line, rotate_to
 from .geometry import cross, dist, dot, point_segment_distance, unit, world_to_local, wrap
+from .route_grid import grid_route
 
 
 class State(str, Enum):
@@ -125,6 +126,10 @@ class Params:
                                        # estimate can differ by 0.3 m+ after odometry drift)
     bay_pillar_margin: float = 0.35    # m; mapped "pillars" this close to the bay walls are
                                        # the wall ends (seen while the bay estimate was off)
+    bay_wall_keep: float = 0.5         # m; routes keep this far from the bay's wall ends
+                                       # (robot half-width 0.25 + margin)
+    min_gap: float = 0.9               # m; narrower gaps between pillars / bay walls count
+                                       # as closed for routes (front-stop reflex fires in them)
     route_keep_scales: tuple = (1.0, 0.85)   # berth around pillars/objects, tried in turn
     max_corrections: int = 2        # extra pushes after a delivery check fails
     verify_time: float = 2.5        # s standing outside the bay, looking, before declaring DONE
@@ -495,7 +500,45 @@ class PushStateMachine:
             pos = self.position(label, snap) if label != self.target else None
             if pos is not None:
                 out.append((pos, OBJECTS[label].radius + self.p.clearance * self._keep_scale))
-        out += [(ob, self.p.obstacle_keep * self._keep_scale) for ob in self._pillars(snap)]
+        pillars = self._pillars(snap)
+        walls = self._bay_wall_points(snap)
+        out += [(ob, self.p.obstacle_keep * self._keep_scale) for ob in pillars]
+        out += [(p, self.p.bay_wall_keep * self._keep_scale) for p in walls]
+        out += [(b, self.p.obstacle_keep * self._keep_scale) for b in self._narrow_gaps(pillars, walls)]
+        return out
+
+    def _narrow_gaps(self, pillars, walls):
+        """Midpoints of gaps too narrow to drive through, so routes go round instead.
+
+        The robot (0.47 m wide) fits through a 0.8 m gap, but its front-stop reflex fires on
+        the sides of the gap and it stops there (Gazebo: between the pillar at (-1.5, 1.2)
+        and the front end of the bay's side wall). Pillars are taken as 0.2 m radius."""
+        hazards = [(p, 0.2, 'p') for p in pillars] + [(w, 0.03, 'w') for w in walls]
+        out = []
+        for i in range(len(hazards)):
+            for j in range(i + 1, len(hazards)):
+                (a, ra, ka), (b, rb, kb) = hazards[i], hazards[j]
+                if ka == kb:
+                    continue          # only pillar <-> bay wall gaps: the wall runs alongside
+                                      # the robot there (pillar <-> pillar gaps are fine)
+                if dist(a, b) - ra - rb < self.p.min_gap:
+                    out.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+        return out
+
+    def _bay_wall_points(self, snap: Snapshot):
+        """Points along the outside of the bay's side walls and back corners, so routes
+        round the bay keep clear of it. Gazebo: going for the cylinder after the small
+        sphere, the route cut the front end of a side wall and the robot stopped there."""
+        bay = snap.bay
+        if bay is None:
+            return []
+        ax, n = bay.axis, (bay.nx, bay.ny)
+        out = []
+        for side in (-1.0, 1.0):
+            for depth in (0.0, 0.45, 0.9, 1.35):
+                out.append((bay.cx + ax[0] * 0.55 * side + n[0] * depth,
+                            bay.cy + ax[1] * 0.55 * side + n[1] * depth))
+        out.append((bay.cx + n[0] * 1.35, bay.cy + n[1] * 1.35))     # middle of the back wall
         return out
 
     def _front_hit(self, snap: Snapshot):
@@ -588,6 +631,23 @@ class PushStateMachine:
         self.message = f'leg {self.leg_i + 1}: re-routing around an obstacle'
         return 0.0, 0.0
 
+    def _grid_waypoints(self, robot, leg: Leg, base, snap: Snapshot):
+        """Route found by grid search (see route_grid) to the start of the approach path,
+        then the rest of it. The search may not enter the target's circle, so if the path
+        is just [pre-push pose] it aims for a point 0.3 m further back on the push line and
+        drives the last bit straight in towards the object."""
+        circles = [(c, 0.8 * k + 0.02) for c, k in self._route_obstacles(snap)]
+        if len(base) == 1:
+            u = leg.u
+            goal = (leg.prepush[0] - u[0] * 0.3, leg.prepush[1] - u[1] * 0.3)
+            rest = [leg.prepush]
+        else:
+            goal, rest = base[0], list(base[1:])
+        path = grid_route(robot, goal, circles)
+        if path is None:
+            return None
+        return path + rest
+
     def _route_obstacles(self, snap: Snapshot):
         """Everything a route must avoid: other objects, pillars, and the target itself.
         The pre-push pose may lie inside the target's circle; the last segment is exempt."""
@@ -623,8 +683,13 @@ class PushStateMachine:
             # the ends of the bay walls.
             self.waypoints = [leg.prepush]
         else:
-            self.waypoints = detour(self._approach_waypoints(robot, leg), robot,
-                                    self._route_obstacles(snap))
+            base = self._approach_waypoints(robot, leg)
+            self.waypoints = detour(base, robot, self._route_obstacles(snap))
+            self.wp_i = 0
+            if not self._route_clear(snap):
+                grid = self._grid_waypoints(robot, leg, base, snap)
+                if grid is not None:
+                    self.waypoints = grid
         self.wp_i = 0
         self._set(State.APPROACH, f'leg {self.leg_i + 1}/{len(self.legs)}: to pre-push pose')
 
@@ -845,7 +910,13 @@ class PushStateMachine:
         # Now facing along the push line, the camera can see what lies on the path.
         blocker = self.push_path_blocker(snap)
         if blocker is not None:
-            self._set(State.FAILED, f'push path blocked by {blocker}: deliver or move it first')
+            # Something seen since planning (e.g. a pillar's real position) is on the line:
+            # plan again, which tries the other turning points and the routes round pillars.
+            self._align_replans = getattr(self, '_align_replans', 0) + 1
+            if self._align_replans > 2:
+                self._set(State.FAILED, f'push path blocked by {blocker}: deliver or move it first')
+            else:
+                self._set(State.PLAN, f'push path blocked by {blocker}: replanning')
             return 0.0, 0.0
         self._push_start_t = snap.t
         self._push_progress = 0.0

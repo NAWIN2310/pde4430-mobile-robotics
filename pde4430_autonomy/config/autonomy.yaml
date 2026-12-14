@@ -26,6 +26,8 @@ push_controller:
     large_min_depth: 0.75   # m; the large sphere must be this deep (front row free for the others)
     cage: 1                 # 1 = curl the fingertips round the large sphere while pushing it
     cage_side_clear: 0.45   # m; only unfold the fingertips with this much room on both sides
+    min_gap: 0.9             # m; gaps between pillars / bay walls narrower than this are closed
+    bay_wall_keep: 0.5       # m; approach routes keep this far from the bay walls' ends
     bay_pillar_margin: 0.35  # m; mapped pillars this close to the bay are wall ends, not pillars
     target_pillar_clear: 0.5   # m; a mapped pillar this close to the target is the target itself
     fold_clear_cage: 0.85   # m reversed after unhooking before folding (clear of the bay first)
