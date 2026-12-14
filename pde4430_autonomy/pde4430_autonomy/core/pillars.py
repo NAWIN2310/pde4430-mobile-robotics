@@ -35,7 +35,7 @@ def segments(points, max_gap=0.12):
     return out
 
 
-def on_bay(p, bay, margin=0.15):
+def on_bay(p, bay, margin=0.35):
     """True if p is on or next to the bay walls (inside the bay's outer rectangle)."""
     rel = (p[0] - bay.cx, p[1] - bay.cy)
     depth = dot(rel, (bay.nx, bay.ny))

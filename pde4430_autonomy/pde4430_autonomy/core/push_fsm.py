@@ -123,6 +123,8 @@ class Params:
                                        # close to the target is the target itself (lidar sees
                                        # the cylinder as a pillar; its map spot and the camera
                                        # estimate can differ by 0.3 m+ after odometry drift)
+    bay_pillar_margin: float = 0.35    # m; mapped "pillars" this close to the bay walls are
+                                       # the wall ends (seen while the bay estimate was off)
     route_keep_scales: tuple = (1.0, 0.85)   # berth around pillars/objects, tried in turn
     max_corrections: int = 2        # extra pushes after a delivery check fails
     verify_time: float = 2.5        # s standing outside the bay, looking, before declaring DONE
@@ -179,6 +181,15 @@ class Snapshot:
     rear_min: float = math.inf        # lidar rear sector distance (stop reversing into things)
     nearest_range: float = math.inf   # closest lidar return anywhere...
     nearest_angle: float = 0.0        # ...and its bearing in the robot frame (rad, +ve left)
+
+
+def _near_bay(p, bay, margin) -> bool:
+    """True if p is on the bay walls or within `margin` of their outside (no real pillar
+    stands that close to the bay; the nearest is ~0.9 m away)."""
+    rel = (p[0] - bay.cx, p[1] - bay.cy)
+    depth = rel[0] * bay.nx + rel[1] * bay.ny
+    lat = rel[0] * bay.axis[0] + rel[1] * bay.axis[1]
+    return -margin <= depth <= 1.35 + margin and abs(lat) <= 0.55 + margin
 
 
 def _leads_out(start, wp, centre) -> bool:
@@ -383,7 +394,14 @@ class PushStateMachine:
                 pos, extra = self.position(label, snap), 0.2
             if pos is not None:
                 objs.append((pos, OBJECTS[label].radius + extra))
-        return [ob for ob in self.obstacles if all(dist(ob, p) > r for p, r in objs)]
+        out = []
+        for ob in self.obstacles:
+            if not all(dist(ob, p) > r for p, r in objs):
+                continue
+            if snap.bay is not None and _near_bay(ob, snap.bay, self.p.bay_pillar_margin):
+                continue          # the end of a bay wall seen when the bay estimate was off
+            out.append(ob)
+        return out
 
     def _candidate_plans(self, obj, snap: Snapshot):
         """Push plans to try, best first.

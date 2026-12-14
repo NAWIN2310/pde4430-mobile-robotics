@@ -401,3 +401,17 @@ def test_cylinder_mapped_as_a_pillar_does_not_block_its_own_push(offset):
         sim.sense(); v, w = fsm.step(sim.snapshot()); sim.move(v, w); sim.t += 0.05
     assert fsm.state == State.DONE, fsm.message
     assert in_bay(label, sim.objects[label])
+
+
+def test_ghost_pillars_on_the_bay_corners_are_ignored():
+    """Gazebo: after blue and red, the cylinder stopped. The lidar had mapped the ends of
+    the bay walls as pillars (bay estimate off at the time), blocking every push through
+    the opening. Mapped points on or next to the bay are wall ends, not pillars."""
+    fsm = PushStateMachine(world_params())
+    fsm.start('cylinder')
+    sim = KinematicSim({'cylinder': DEFAULT['cylinder']}, see_everything=True)
+    fsm.obstacles = [(-0.5, 1.65), (0.5, 1.65), (-0.62, 2.3)]
+    while fsm.active and sim.t < 400:
+        sim.sense(); v, w = fsm.step(sim.snapshot()); sim.move(v, w); sim.t += 0.05
+    assert fsm.state == State.DONE, fsm.message
+    assert in_bay('cylinder', sim.objects['cylinder'])
