@@ -19,7 +19,7 @@
   The claws swing outwards only after spawning.
 
   Gripper design ("crab claws"):
-    * Pusher plate 0.12 m wide, 0.01 .. 0.34 m high: pushes the large sphere at its equator
+    * Pusher plate 0.12 m wide, 0.01 .. 0.40 m high: reaches above the large sphere's equator
       (no lifting), and small objects / the cylinder well below the cylinder's centre of mass.
     * Two 0.25 m claws on vertical hinges, position-controlled with a torque limit:
         fold  (0.00 rad)  compact V for driving around
@@ -47,19 +47,23 @@
 
   <xacro:property name="caster_r" value="0.02"/>
 
-  <!-- Pusher plate: 0.01 .. 0.34 m above ground -->
-  <xacro:property name="pusher_h" value="0.33"/>
-  <xacro:property name="pusher_cz" value="${0.175 - wheel_r}"/>  <!-- centre z in base_link -->
+  <!-- Pusher plate: 0.01 .. 0.40 m above ground -->
+  <!-- Plate, claws and fingertips reach 0.40 m, well above the large sphere's equator (0.30 m).
+       The sphere is light (1 kg) and grippy (mu 0.8): against a wall that only reaches its
+       equator it can roll up and over the edge. Above the equator, the contact pushes it down
+       onto the floor instead. Not higher: the camera looks over the folded claws. -->
+  <xacro:property name="pusher_h" value="0.39"/>
+  <xacro:property name="pusher_cz" value="${0.205 - wheel_r}"/>  <!-- 0.01 .. 0.40 m; centre z in base_link -->
 
   <!-- Claws (see docs/robot_design.png): hinges at (0.14, +/-0.20), arms 0.25 m long,
-       0.02 .. 0.31 m above ground. Folded yaw -0.83 rad keeps the tips at x = 0.31 so the
+       0.02 .. 0.40 m above ground. Folded yaw -0.83 rad keeps the tips at x = 0.31 so the
        spawn footprint is 0.484 x 0.43 m. -->
   <xacro:property name="claw_hx" value="0.14"/>
   <xacro:property name="claw_hy" value="0.20"/>
   <xacro:property name="claw_len" value="0.25"/>
   <xacro:property name="claw_t" value="0.012"/>
-  <xacro:property name="claw_h" value="0.29"/>
-  <xacro:property name="claw_cz" value="${0.165 - wheel_r}"/>
+  <xacro:property name="claw_h" value="0.38"/>
+  <xacro:property name="claw_cz" value="${0.21 - wheel_r}"/>   <!-- 0.02 .. 0.40 m above ground -->
   <xacro:property name="claw_fold_yaw" value="-0.83"/>
   <xacro:property name="claw_effort" value="3.0"/>
   <!-- Fingertips: a second hinge at each claw tip. Folded back along the outside of the claw
@@ -163,7 +167,7 @@
   <xacro:wheel side="left" reflect="1"/>
   <xacro:wheel side="right" reflect="-1"/>
 
-  <!-- Pusher plate: narrow and tall (0.01 .. 0.34 m) so the large sphere (centre 0.30 m)
+  <!-- Pusher plate: narrow and tall (0.01 .. 0.40 m) so the large sphere (centre 0.30 m)
        is pushed at its equator and is not lifted over the robot. -->
   <link name="pusher">
     <visual>
