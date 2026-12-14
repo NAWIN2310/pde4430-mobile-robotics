@@ -37,7 +37,7 @@ def test_fingertips_only_unfold_for_the_large_sphere_modes():
         if mode == 'cage':
             assert 3.5 < f < 3.75                # curled round the front, just short of touching
         elif mode == 'unhook':
-            assert f == 3.05                     # straight: lets go
+            assert 3.05 <= f < 3.75              # about straight: lets go, clear of the walls
         else:
             assert f == 0.0, mode                # folded back along the claw
 

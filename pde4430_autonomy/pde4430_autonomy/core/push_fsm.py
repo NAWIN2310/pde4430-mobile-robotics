@@ -85,14 +85,16 @@ class Params:
     # Goal slot per object: (depth past the strip centre, sideways offset along the strip).
     # Bay interior is 1.0 m wide and 1.2 m deep.
     slots: dict = field(default_factory=lambda: {
-        'large_sphere': (0.82, 0.0),     # occupies depth 0.52-1.12 (back wall at 1.20)
-        # Front row, either side of the large sphere, deep enough (edge 0.30 m past the strip
-        # centre) that a small bounce on release cannot roll it back out. Centre distance to
-        # the large sphere is 0.46 m (0.06 m gap). Lateral 0.19: the robot (claws included,
-        # 0.41 m from the bay centre line) clears the walls by ~9 cm, and when delivering the
-        # second small object it clears the first one by ~7 cm.
-        'small_sphere': (0.40, -0.19),
-        'cylinder': (0.40, 0.19),
+        'large_sphere': (0.88, 0.0),     # centre line, at the back wall (0.90 is touching it)
+        # The large sphere goes first, to the back wall. The small objects then go in the
+        # front row either side of it, placed so that delivering them can never disturb it:
+        # checked with the URDF geometry (docs: bay layout), every part of the robot (body,
+        # claws gripping, opening to 'release', folding) stays >= 8.9 cm from the large
+        # sphere even if it settled 8 cm off centre. Depth 0.35: edge 0.25 m past the strip
+        # centre, so a small bounce on release does not roll it back out. Lateral 0.19: the
+        # robot (claws included) clears the bay walls by ~9.5 cm.
+        'small_sphere': (0.35, -0.19),
+        'cylinder': (0.35, 0.19),
     })
     stage_distance: float = 0.9     # stage point: this far in front of the strip
     corridor: float = 0.08          # max sideways offset from the bay centre line to push straight in

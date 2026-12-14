@@ -117,7 +117,7 @@ Reset the objects without restarting Gazebo:
 | guide | 1.33 rad | Hugging the large sphere's sides while pushing |
 | release | 0.90 rad | Letting go of a small object inside the bay (fits between the walls) |
 | cage | 1.33 rad + fingertips 3.68 rad | Large sphere: fingertips curled round its front (1 cm clear of it) while pushing and turning |
-| unhook | 1.33 rad + fingertips 3.05 rad | Large sphere: fingertips straight to let go inside the bay (0.46 m reach, walls at 0.50 m) |
+| unhook | 1.33 rad + fingertips 3.35 rad | Large sphere: fingertips nearly straight to let go inside the bay (0.39 m reach, 11 cm from the walls, 3.8 cm clear of the sphere) |
 
 The fingertips (joint 0 = folded back along the outside of the claw) stay folded in every
 other mode, so the robot still fits the start pad at spawn (0.493 m × 0.454 m). Unfolding
@@ -273,10 +273,15 @@ at most two straight pushes:
    line. This leg is skipped if the object is already lined up.
 2. **Leg 2:** stage point → the object's **slot** in the bay, straight along the bay normal.
 
-**Slots:** large sphere at the back centre (0.82 m deep); small sphere and cylinder side
-by side in front of it (0.40 m deep, ±0.19 m: deep enough that a small bounce on release cannot roll them back out). All three fit, and each sits completely
-past the strip. The large sphere must go first: once small objects are in the front row,
-there is no room for it to pass them.
+**Slots:** large sphere first, at the back wall on the centre line (0.88 m deep); then the
+small sphere and the cylinder side by side in front of it (0.35 m deep, ±0.19 m). All three
+sit completely past the strip. The layout was chosen so that **delivering the small objects
+can never disturb the large sphere**: placing the robot at each small slot in the URDF
+geometry, every part of it (body, claws gripping, opening to let go, folding) stays at
+least 8.9 cm from the large sphere, even if the sphere settled 8 cm off centre, and 9.5 cm
+from the bay walls. (With the first layout, 0.82 m / 0.40 m, the inner claw opening to let
+go of the small sphere reached 2 cm into the large sphere.) The large sphere must go
+first: once small objects are in the front row, there is no room for it to pass them.
 
 **Why odometry during pushes, not visual servoing:** the 0.6 m sphere fills the camera
 view while it is being pushed. The push line is planned from camera observations
