@@ -21,6 +21,9 @@ push_controller:
     fold_clear: 0.35        # m reversed before folding the claws (tips must clear the object)
     open_early: 0.0         # m before the pre-push pose where the claws may open (0 = only after
                             # stopping and facing the object, the safest)
+    verify_time: 2.5        # s looking at the bay after the last push before declaring DONE
+    max_corrections: 2      # extra pushes if the check shows the object is not far enough in
+    large_min_depth: 0.75   # m; the large sphere must be this deep (front row free for the others)
     cage: 1                 # 1 = curl the fingertips round the large sphere while pushing it
     cage_side_clear: 0.45   # m; only unfold the fingertips with this much room on both sides
     fold_clear_cage: 0.85   # m reversed after unhooking before folding (clear of the bay first)

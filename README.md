@@ -406,11 +406,24 @@ only tested in Gazebo.
 
 * Obstacle avoidance uses only the lidar stop. The grey cylinders are not mapped, so a
   route through them ends in BLOCKED and the operator takes over.
-* Pillars are mapped from the raw lidar all the time (`core/pillars.py`): short, curved
-  runs of returns are pillars; long or straight runs are walls; returns on the bay and on
-  the objects are ignored. Before, a pillar was only known after a near miss, so routes
-  and pushes could clip pillars the robot had not yet been close to. In the closed-loop
-  test all nine pillars are mapped.
+* Pillars are mapped from the raw lidar all the time (`core/pillars.py`): a short run of
+  returns whose middle bulges towards the robot is a pillar candidate (walls are long or
+  straight, inside corners bulge away), within 3 m, and it is only mapped once seen in the
+  same place in 3 scans. The first version, without the bulge test and the confirmation,
+  mapped dozens of "pillars" along the arena walls in Gazebo (the lidar has 1 cm noise),
+  which sent routes the wrong way. With the same noise in the closed-loop test, 8 of the
+  9 pillars are mapped and at most one false one (the large sphere before the camera has
+  placed it; the planner ignores pillars on top of known objects).
+* The plan follows the bay. The push plan is made once, but the camera keeps refining the
+  bay (the strip is seen best close up); while pushing, the rest of the plan moves with
+  it. While driving into the bay, the lidar also measures the side walls (sideways) and
+  the back wall either side of the large sphere (depth). In Gazebo the small sphere had
+  been let go on the strip because of exactly this kind of error.
+* Look before declaring success: after backing out of the bay the robot stands for 2.5 s
+  and checks with the camera that the object really is in place; if not, it pushes again
+  (straight down its slot line). The large sphere must be at least 0.75 m deep to count,
+  so the front row stays free for the small objects; the planner refuses to place a small
+  object where it would touch the large sphere.
 * The small objects' places in the bay are 0.19 m either side of the centre line (was
   0.22 m): with the claws the robot reaches 0.41 m from the centre line, leaving ~9 cm to
   the bay walls, which it scraped in Gazebo. While driving into the bay the lidar wall

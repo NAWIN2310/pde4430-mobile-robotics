@@ -27,6 +27,10 @@ TARGET = sys.argv[1] if len(sys.argv) > 1 else 'large_sphere'
 # Wheel slip while pushing: odometry over-reads the distance by this fraction whenever an
 # object is being pushed (e.g. 0.2 = 20 %). Heading stays exact (the gyro handles that).
 SLIP = float(os.environ.get('SLIP', '0'))
+# Lidar range noise (m, gaussian), as configured in the URDF (Gazebo gpu_lidar stddev 0.01).
+LIDAR_NOISE = float(os.environ.get('LIDAR_NOISE', '0.01'))
+import random as _random
+_rng = _random.Random(7)
 STUBS = os.path.join(tempfile.gettempdir(), 'pde4430_rosstubs')
 subprocess.run([sys.executable, os.path.join(HERE, 'make_stubs.py'), STUBS, WS], check=True,
                stdout=subprocess.DEVNULL)
@@ -159,7 +163,7 @@ def raycast():
                 t = -b - math.sqrt(disc)
                 if t > 0:
                     best = min(best, t)
-        ranges.append(best if best < 8.0 else math.inf)
+        ranges.append(best + _rng.gauss(0.0, LIDAR_NOISE) if best < 8.0 else math.inf)
     msg = LaserScan(angle_min=-2.9, angle_max=2.9, angle_increment=5.8 / (n - 1),
                     range_min=0.08, range_max=8.0, ranges=ranges)
     msg.header.stamp = _Clock().now().to_msg()
@@ -292,6 +296,11 @@ while _Clock.t < 900:
         break
 
 print("obstacles (odom):", [(round(a,2), round(b,2)) for a, b in ctl.fsm.obstacles]); print("world model objects:", {k: (round(o.x,2), round(o.y,2)) for k, o in ctl.objects.items()})
+if TARGET in objects:
+    from pde4430_autonomy.core.world_model import Bay as _Bay
+    _rel = (objects[TARGET][0] - 0.0, objects[TARGET][1] - 1.6)
+    print('%s final depth past the strip centre: %.2f m (slot %.2f)' % (
+        TARGET, _rel[1], {'large_sphere': 0.88, 'small_sphere': 0.35, 'cylinder': 0.35}[TARGET]))
 print('final objects:', {k: (round(v[0], 2), round(v[1], 2)) for k, v in objects.items()})
 print('world model:', {k: (round(t.x, 2), round(t.y, 2)) for k, t in wm.wm.objects.items()},
       'bay', None if wm.wm.bay is None else (round(wm.wm.bay.cx, 2), round(wm.wm.bay.cy, 2)))

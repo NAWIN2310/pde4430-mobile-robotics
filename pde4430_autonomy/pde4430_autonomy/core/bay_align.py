@@ -21,7 +21,8 @@ from .geometry import dot
 INNER, OUTER = 0.50, 0.55     # side wall faces, lateral distance from the bay centre line
 
 
-def lateral_offset(points, bay, robot=None, depth_range=(0.10, 1.25), band=0.25, min_points=8):
+def lateral_offset(points, bay, robot=None, depth_range=(0.10, 1.25), band=0.40, min_points=8,
+                   objects=()):
     """Median lateral error (m, along bay.axis) of side-wall returns, or None.
 
     points: lidar returns in the odom frame [(x, y), ...]
@@ -30,6 +31,8 @@ def lateral_offset(points, bay, robot=None, depth_range=(0.10, 1.25), band=0.25,
             the walls sees the inside face. Without it, the nearer face is assumed (can be
             off by the 0.05 m wall thickness).
     band:   how far from a wall face a return may be and still count as that wall
+    objects: [(x, y, radius)]; returns on them are ignored (the large sphere reaches the
+            lidar height and would otherwise pass for a wall)
     """
     robot_lat = None
     if robot is not None:
@@ -37,6 +40,8 @@ def lateral_offset(points, bay, robot=None, depth_range=(0.10, 1.25), band=0.25,
     ax = bay.axis
     errors = []
     for px, py in points:
+        if any(math.hypot(px - ox, py - oy) < r + 0.05 for ox, oy, r in objects):
+            continue
         rel = (px - bay.cx, py - bay.cy)
         depth = dot(rel, (bay.nx, bay.ny))
         if not depth_range[0] <= depth <= depth_range[1]:
@@ -70,3 +75,27 @@ def scan_to_points(pose, ranges, angle_min, angle_inc, lidar_x=-0.10, r_min=0.12
         a = th + angle_min + i * angle_inc
         out.append((lx + r * math.cos(a), ly + r * math.sin(a)))
     return out
+
+
+BACK = 1.20       # back wall inner face, depth from the strip centre line
+
+
+def depth_offset(points, bay, lat_range=(0.28, 0.47), depth_range=(0.8, 1.6), min_points=6):
+    """Median depth error (m, along the bay normal) of returns off the bay's back wall.
+
+    Seen from in front of the opening, the back wall shows on either side of anything in the
+    middle of the bay (the large sphere reaches the lidar height and hides the centre, so
+    only |lateral| 0.28-0.47 m is used). Wheel slip while pushing makes the robot think it
+    is deeper in than it is, so it lets go early; this measures the real depth.
+    """
+    errors = []
+    for px, py in points:
+        rel = (px - bay.cx, py - bay.cy)
+        lat = abs(dot(rel, bay.axis))
+        depth = dot(rel, (bay.nx, bay.ny))
+        if lat_range[0] <= lat <= lat_range[1] and depth_range[0] <= depth <= depth_range[1]:
+            errors.append(depth - BACK)
+    if len(errors) < min_points:
+        return None
+    errors.sort()
+    return errors[len(errors) // 2]

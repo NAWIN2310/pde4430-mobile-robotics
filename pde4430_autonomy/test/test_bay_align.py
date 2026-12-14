@@ -1,6 +1,6 @@
 import math
 
-from pde4430_autonomy.core.bay_align import lateral_offset, scan_to_points
+from pde4430_autonomy.core.bay_align import depth_offset, lateral_offset, scan_to_points
 from pde4430_autonomy.core.world_model import Bay
 
 
@@ -39,3 +39,16 @@ def test_scan_to_points_places_returns_in_odom():
     assert abs(pts[0][0] - 1.9) < 1e-9 and abs(pts[0][1] - 2.0) < 1e-9
     pts = scan_to_points((0.0, 0.0, math.pi / 2), [1.0], 0.0, 0.01, lidar_x=0.0, step=1)
     assert abs(pts[0][0]) < 1e-9 and abs(pts[0][1] - 1.0) < 1e-9
+
+
+
+def test_back_wall_gives_the_real_depth_beside_the_large_sphere():
+    bay = Bay(0.0, 0.0, 0.0, 1.0, 0.0)          # normal +y
+    for true_shift in (0.0, -0.3, 0.2):
+        # back wall at depth 1.2 + true_shift, seen either side of the sphere (|x| 0.3-0.47)
+        pts = [(x, 1.2 + true_shift) for x in [-0.46, -0.42, -0.38, -0.34, -0.30,
+                                                0.30, 0.34, 0.38, 0.42, 0.46]]
+        sphere = [(0.25 * math.cos(a), 0.88 + true_shift - 0.25 * math.sin(a)) for a in
+                  [i * 0.3 for i in range(11)]]
+        err = depth_offset(pts + sphere, bay)
+        assert abs(err - true_shift) < 1e-6, (true_shift, err)

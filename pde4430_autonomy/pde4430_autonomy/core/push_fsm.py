@@ -54,6 +54,7 @@ class State(str, Enum):
     PUSH = 'PUSH'
     TURN = 'TURN'            # holding the object in the claws, turning onto the next leg
     BACK_OFF = 'BACK_OFF'
+    VERIFY = 'VERIFY'        # backed off after the last leg: look again before declaring DONE
     AVOID = 'AVOID'
     DONE = 'DONE'
     BLOCKED = 'BLOCKED'
@@ -118,6 +119,10 @@ class Params:
                                     # so only start when the lidar sides are at least this clear
     fold_clear_cage: float = 0.85   # m reversed before folding after unhooking the large sphere
                                     # (folding sweeps the fingertips out: be clear of the bay first)
+    max_corrections: int = 2        # extra pushes after a delivery check fails
+    verify_time: float = 2.5        # s standing outside the bay, looking, before declaring DONE
+    large_min_depth: float = 0.75   # m; the large sphere only counts as delivered this deep
+                                    # (else it is pushed further in: the small objects need room)
     stage_options: tuple = (0.6, 1.3, 1.7)   # other turning-point distances (m) to try when the
                                              # push line past the default one is blocked
     carry_through: int = 1          # 1 = keep gripping a small object and turn onto the next leg
@@ -253,6 +258,7 @@ class PushStateMachine:
         self.wp_i = 0
         self.replans = 0
         self.corrections = 0
+        self._straight_in = False
         # Where the robot left each object it pushed: label -> (x, y, time). Kept across
         # targets, because the camera often cannot re-observe an object after pushing it.
         self.predictions = getattr(self, 'predictions', {})
@@ -317,7 +323,12 @@ class PushStateMachine:
         rel = (obj[0] - bay.cx, obj[1] - bay.cy)
         depth = dot(rel, (bay.nx, bay.ny))
         lateral = dot(rel, bay.axis)
-        return depth - spec.radius >= 0.05 and abs(lateral) <= self.p.opening_half_width - spec.radius
+        inside = depth - spec.radius >= 0.05 and abs(lateral) <= self.p.opening_half_width - spec.radius
+        if self.target == 'large_sphere':
+            # It must also be far enough back to leave the front row free for the small
+            # objects (their places were chosen assuming it is at the back wall).
+            return inside and depth >= self.p.large_min_depth
+        return inside
 
     def _make_leg(self, start, end) -> Leg:
         spec = OBJECTS[self.target]
@@ -345,6 +356,12 @@ class PushStateMachine:
         depth = dot(rel, (bay.nx, bay.ny))
         lateral = dot(rel, bay.axis) - self.p.slots[self.target][1]
         in_corridor = abs(lateral) <= self.p.corridor and depth <= -stage_distance * 0.5
+        in_opening = depth > -0.1 and abs(dot(rel, bay.axis)) < self.p.opening_half_width
+        if in_opening:
+            # Already at/in the opening (e.g. the large sphere stopped short): push it further
+            # straight down its slot line. Inside, the walls box it in, and seen from outside
+            # it is partly hidden, so its sideways estimate is poor; the slot line is better.
+            return [self._make_leg(self.slot_point(bay, depth), goal)]
         if in_corridor:
             return [self._make_leg(obj, goal)]
         return [self._make_leg(obj, stage), self._make_leg(stage, goal)]
@@ -468,6 +485,34 @@ class PushStateMachine:
         d = snap.front_min + 0.15                                      # surface -> rough centre
         return lx + d * math.cos(th + bearing), ly + d * math.sin(th + bearing)
 
+    def _from_the_front(self, snap: Snapshot, leg) -> bool:
+        """The object is in the bay opening and the robot is in front of the opening,
+        roughly in line with it (so it can drive straight up behind the object)."""
+        bay = snap.bay
+        if bay is None:
+            return False
+
+        def bay_xy(p):
+            rel = (p[0] - bay.cx, p[1] - bay.cy)
+            return dot(rel, (bay.nx, bay.ny)), dot(rel, bay.axis)
+
+        od, ol = bay_xy(leg.obj_start)
+        rd, rl = bay_xy(snap.pose[:2])
+        pd, _pl = bay_xy(leg.prepush)
+        return (od > -0.1 and abs(ol) < self.p.opening_half_width
+                and rd < pd + 0.05 and abs(rl - ol) < 0.45)
+
+    def _target_ahead(self, snap: Snapshot) -> bool:
+        """The return that tripped the front stop is the object we are heading for (the large
+        sphere reaches the lidar height, and the pre-push pose is ~0.55 m from its surface).
+        Then keep going; anything closer than 0.35 m still stops the robot."""
+        if snap.front_min < 0.35:
+            return False
+        obj = self.object_estimate(snap)
+        if obj is None:
+            return False
+        return dist(self._front_hit(snap), obj) < OBJECTS[self.target].radius + 0.35
+
     def _record_obstacle(self, snap: Snapshot) -> bool:
         """Remember the thing ahead as an obstacle, unless it is one of the known objects
         (the large sphere is tall enough for the lidar to see it). Returns True if recorded."""
@@ -527,8 +572,15 @@ class PushStateMachine:
     def _start_leg(self, snap: Snapshot) -> None:
         leg = self.legs[self.leg_i]
         robot = snap.pose[:2]
-        self.waypoints = detour(self._approach_waypoints(robot, leg), robot,
-                                self._route_obstacles(snap))
+        self._straight_in = self._from_the_front(snap, leg)
+        if self._straight_in:
+            # Pushing an object that is already in the opening further in, from just
+            # outside it: drive straight up behind it. A detour round it would run into
+            # the ends of the bay walls.
+            self.waypoints = [leg.prepush]
+        else:
+            self.waypoints = detour(self._approach_waypoints(robot, leg), robot,
+                                    self._route_obstacles(snap))
         self.wp_i = 0
         self._set(State.APPROACH, f'leg {self.leg_i + 1}/{len(self.legs)}: to pre-push pose')
 
@@ -537,7 +589,7 @@ class PushStateMachine:
         """Advance the state machine and return the velocity command (v, w)."""
         handler = {
             State.SEARCH: self._search, State.PLAN: self._plan, State.APPROACH: self._approach,
-            State.ALIGN: self._align, State.PUSH: self._push, State.TURN: self._turn, State.BACK_OFF: self._back_off,
+            State.ALIGN: self._align, State.PUSH: self._push, State.TURN: self._turn, State.BACK_OFF: self._back_off, State.VERIFY: self._verify,
             State.AVOID: self._avoid,
         }.get(self.state)
         cmd = (0.0, 0.0) if handler is None else handler(snap)
@@ -707,9 +759,9 @@ class PushStateMachine:
         return True
 
     def _approach(self, snap):
-        if snap.front_min < self.p.obstacle_stop:
+        if snap.front_min < self.p.obstacle_stop and not self._target_ahead(snap):
             return self._start_avoid(snap, 'approach')
-        if not self._route_clear(snap):
+        if not self._straight_in and not self._route_clear(snap):
             # Something newly seen is in the way: re-route around it from here.
             self._start_leg(snap)
             if not self._route_clear(snap):
@@ -889,5 +941,23 @@ class PushStateMachine:
             self.leg_i += 1
             self._start_leg(snap)
         else:
+            # Look before declaring success: wheel slip while pushing shifts the robot's
+            # whole picture, and backing off lets the camera see the strip and the object
+            # again from outside the bay.
+            self._verify_t0 = snap.t
+            self._set(State.VERIFY, 'checking the delivery with the camera')
+        return 0.0, 0.0
+
+    def _verify(self, snap):
+        if snap.t - self._verify_t0 < self.p.verify_time:
+            return 0.0, 0.0
+        obj = self.object_estimate(snap)
+        if obj is None or snap.bay is None or self.delivered(obj, snap.bay):
             self._set(State.DONE, f'{self.target} delivered (corrections: {self.corrections})')
+            return 0.0, 0.0
+        if self.corrections >= self.p.max_corrections:
+            self._set(State.FAILED, f'{self.target} not far enough in after {self.corrections} corrections')
+            return 0.0, 0.0
+        self.corrections += 1
+        self._set(State.PLAN, f'{self.target} not far enough in: pushing again')
         return 0.0, 0.0
