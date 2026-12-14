@@ -64,6 +64,9 @@ odom_pose = list(START)      # what wheel odometry believes (drifts with SLIP wh
 # Static boxes (x0, x1, y0, y1): arena walls and bay walls (from the world SDF).
 BOXES = [(-4.05, 4.05, 3.95, 4.05), (-4.05, 4.05, -4.05, -3.95), (-4.05, -3.95, -4.05, 4.05),
          (3.95, 4.05, -4.05, 4.05), (-0.6, -0.5, 1.6, 2.9), (0.5, 0.6, 1.6, 2.9), (-0.6, 0.6, 2.8, 2.9)]
+# Pillars (x, y, r) from the world SDF: tall, so the lidar sees them.
+PILLARS = [(-1.5, 1.2, .15), (1, -1.5, .25), (1.8, 1, .1), (-1.2, -0.8, .175), (-2.6, 0.6, .2),
+           (-2.8, -2.5, .125), (2.5, -2, .225), (-0.5, -3.2, .15), (3, 1.5, .175)]
 
 
 # ------------------------------------------------------------------ sensors
@@ -146,15 +149,16 @@ def raycast():
             if ok and tmin <= tmax and tmin > 0:
                 best = min(best, tmin)
         ox, oy = objects['large_sphere']          # only the large sphere reaches lidar height
-        rc = math.sqrt(0.3 ** 2 - 0.13 ** 2)
-        fx, fy = lx - ox, ly - oy
-        b = fx * dx + fy * dy
-        c = fx * fx + fy * fy - rc * rc
-        disc = b * b - c
-        if disc >= 0:
-            t = -b - math.sqrt(disc)
-            if t > 0:
-                best = min(best, t)
+        circles = [(ox, oy, math.sqrt(0.3 ** 2 - 0.13 ** 2))] + PILLARS
+        for cx, cy, rc in circles:
+            fx, fy = lx - cx, ly - cy
+            b = fx * dx + fy * dy
+            c = fx * fx + fy * fy - rc * rc
+            disc = b * b - c
+            if disc >= 0:
+                t = -b - math.sqrt(disc)
+                if t > 0:
+                    best = min(best, t)
         ranges.append(best if best < 8.0 else math.inf)
     msg = LaserScan(angle_min=-2.9, angle_max=2.9, angle_increment=5.8 / (n - 1),
                     range_min=0.08, range_max=8.0, ranges=ranges)
@@ -287,6 +291,7 @@ while _Clock.t < 900:
     if step > 40 and st and st[-1].data.split(' ', 1)[0] in ('DONE', 'FAILED', 'BLOCKED'):
         break
 
+print("obstacles (odom):", [(round(a,2), round(b,2)) for a, b in ctl.fsm.obstacles]); print("world model objects:", {k: (round(o.x,2), round(o.y,2)) for k, o in ctl.objects.items()})
 print('final objects:', {k: (round(v[0], 2), round(v[1], 2)) for k, v in objects.items()})
 print('world model:', {k: (round(t.x, 2), round(t.y, 2)) for k, t in wm.wm.objects.items()},
       'bay', None if wm.wm.bay is None else (round(wm.wm.bay.cx, 2), round(wm.wm.bay.cy, 2)))

@@ -274,7 +274,7 @@ at most two straight pushes:
 2. **Leg 2:** stage point → the object's **slot** in the bay, straight along the bay normal.
 
 **Slots:** large sphere at the back centre (0.82 m deep); small sphere and cylinder side
-by side in front of it (0.40 m deep, ±0.22 m: deep enough that a small bounce on release cannot roll them back out). All three fit, and each sits completely
+by side in front of it (0.40 m deep, ±0.19 m: deep enough that a small bounce on release cannot roll them back out). All three fit, and each sits completely
 past the strip. The large sphere must go first: once small objects are in the front row,
 there is no room for it to pass them.
 
@@ -401,6 +401,15 @@ only tested in Gazebo.
 
 * Obstacle avoidance uses only the lidar stop. The grey cylinders are not mapped, so a
   route through them ends in BLOCKED and the operator takes over.
+* Pillars are mapped from the raw lidar all the time (`core/pillars.py`): short, curved
+  runs of returns are pillars; long or straight runs are walls; returns on the bay and on
+  the objects are ignored. Before, a pillar was only known after a near miss, so routes
+  and pushes could clip pillars the robot had not yet been close to. In the closed-loop
+  test all nine pillars are mapped.
+* The small objects' places in the bay are 0.19 m either side of the centre line (was
+  0.22 m): with the claws the robot reaches 0.41 m from the centre line, leaving ~9 cm to
+  the bay walls, which it scraped in Gazebo. While driving into the bay the lidar wall
+  check also slides the line sideways onto the real opening.
 * If a pillar the lidar has seen lies on the push line, the planner first tries other
   turning points in front of the opening (0.9, 0.6, 1.3, 1.7 m), then pushes the object
   round the pillar through a side-step point (3 legs) instead of giving up. In Gazebo the

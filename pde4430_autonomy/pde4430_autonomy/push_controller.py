@@ -37,6 +37,7 @@ from std_msgs.msg import Bool, ColorRGBA, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 from pde4430_autonomy.core.bay_align import lateral_offset, scan_to_points
+from pde4430_autonomy.core.pillars import find_pillars, merge
 from pde4430_autonomy.core.geometry import yaw_from_quaternion
 from pde4430_autonomy.core.push_fsm import OBJECTS, Params, PushStateMachine, Snapshot, State
 from pde4430_autonomy.core.world_model import Bay
@@ -88,6 +89,7 @@ class PushControllerNode(Node):
         self.create_subscription(ScanSummary, 'scan_summary', self._on_scan, 10)
         self.create_subscription(LaserScan, 'scan', self._on_raw_scan, qos_profile_sensor_data)
         self.bay_shift = (0.0, 0.0)     # lidar correction of the bay position for this run
+        self._last_pillar_t = -1e9
         self.create_subscription(Bool, 'autonomy/enable', self._on_enable, 10)
         self.create_subscription(String, 'autonomy/target', self._on_target, 10)
         self.create_timer(1.0 / self.get_parameter('rate').value, self._tick)
@@ -123,14 +125,16 @@ class PushControllerNode(Node):
         return Bay(b.cx + self.bay_shift[0], b.cy + self.bay_shift[1], b.nx, b.ny, b.last_seen)
 
     def _on_raw_scan(self, msg: LaserScan):
-        """While pushing along the front of the bay, check its side wall with the lidar."""
+        """Raw lidar: map pillars, and check the bay's side walls while pushing."""
         f = self.fsm
-        if not (self.enabled and self.pose is not None and self.bay is not None
-                and f.state == State.PUSH and f.leg_i + 1 < len(f.legs)):
+        if not (self.enabled and self.pose is not None):
+            return
+        pts = scan_to_points(self.pose, msg.ranges, msg.angle_min, msg.angle_increment,
+                             lidar_x=self.get_parameter('lidar_x').value, step=1)
+        self._map_pillars(pts)
+        if not (self.bay is not None and f.state == State.PUSH):
             return
         bay = self._bay()
-        pts = scan_to_points(self.pose, msg.ranges, msg.angle_min, msg.angle_increment,
-                             lidar_x=self.get_parameter('lidar_x').value)
         err = lateral_offset(pts, bay, robot=self.pose[:2])
         if err is None or abs(err) > self.get_parameter('bay_align_max').value:
             return
@@ -141,6 +145,26 @@ class PushControllerNode(Node):
         if abs(err) > 0.05:
             self.get_logger().info(f'bay side wall {err:+.2f} m from expected: correcting the plan',
                                    throttle_duration_sec=1.0)
+
+    def _map_pillars(self, pts):
+        """Add pillars the lidar can see to the planner's obstacle list (1 Hz)."""
+        now = self._now()
+        if now - self._last_pillar_t < 1.0:
+            return
+        self._last_pillar_t = now
+        objs = [(o.x, o.y, OBJECTS[label].radius) for label, o in self.objects.items()]
+        f = self.fsm
+        if f.target in OBJECTS and f.state in (State.PUSH, State.TURN, State.BACK_OFF):
+            # The object being pushed sits just in front of the plate.
+            s = OBJECTS[f.target].seated
+            x, y, th = self.pose
+            objs.append((x + s * math.cos(th), y + s * math.sin(th), OBJECTS[f.target].radius))
+        found = find_pillars(pts, self.pose[:2], bay=self._bay(), objects=objs)
+        before = len(f.obstacles)
+        f.obstacles = merge(f.obstacles, found, objects=objs)
+        if len(f.obstacles) > before:
+            self.get_logger().info(f'lidar: {len(f.obstacles)} pillar(s) mapped',
+                                   throttle_duration_sec=5.0)
 
     def _on_scan(self, msg: ScanSummary):
         self.front_min = msg.front_min

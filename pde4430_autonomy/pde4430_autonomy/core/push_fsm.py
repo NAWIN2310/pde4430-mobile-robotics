@@ -88,10 +88,11 @@ class Params:
         'large_sphere': (0.82, 0.0),     # occupies depth 0.52-1.12 (back wall at 1.20)
         # Front row, either side of the large sphere, deep enough (edge 0.30 m past the strip
         # centre) that a small bounce on release cannot roll it back out. Centre distance to
-        # the large sphere is 0.47 m (0.07 m gap), and the robot (claws included, 0.42 m from
-        # the bay centre line) still fits between the walls.
-        'small_sphere': (0.40, -0.22),
-        'cylinder': (0.40, 0.22),
+        # the large sphere is 0.46 m (0.06 m gap). Lateral 0.19: the robot (claws included,
+        # 0.41 m from the bay centre line) clears the walls by ~9 cm, and when delivering the
+        # second small object it clears the first one by ~7 cm.
+        'small_sphere': (0.40, -0.19),
+        'cylinder': (0.40, 0.19),
     })
     stage_distance: float = 0.9     # stage point: this far in front of the strip
     corridor: float = 0.08          # max sideways offset from the bay centre line to push straight in
@@ -346,6 +347,16 @@ class PushStateMachine:
             return [self._make_leg(obj, goal)]
         return [self._make_leg(obj, stage), self._make_leg(stage, goal)]
 
+    def _pillars(self, snap: Snapshot):
+        """Known pillars, minus any sitting on a known object: before the camera placed the
+        large sphere, the lidar mapping can take it for a pillar."""
+        objs = []
+        for label in OBJECTS:
+            pos = self.position(label, snap) if label != self.target else self.object_estimate(snap)
+            if pos is not None:
+                objs.append((pos, OBJECTS[label].radius + 0.2))
+        return [ob for ob in self.obstacles if all(dist(ob, p) > r for p, r in objs)]
+
     def _candidate_plans(self, obj, snap: Snapshot):
         """Push plans to try, best first.
 
@@ -363,7 +374,7 @@ class PushStateMachine:
         goal = self.slot_point(bay, self.p.slots[self.target][0])
         for d in stages:
             stage = self.slot_point(bay, -d)
-            for ob in self.obstacles:
+            for ob in self._pillars(snap):
                 if point_segment_distance(ob, obj, stage) >= half + 0.2:
                     continue
                 u = (stage[0] - obj[0], stage[1] - obj[1])
@@ -387,7 +398,7 @@ class PushStateMachine:
                 pos = self.position(label, snap) if label != self.target else None
                 if pos is not None and dist(pos, leg.prepush) < spec.radius + need:
                     return label
-            for ob in self.obstacles:
+            for ob in self._pillars(snap):
                 if dist(ob, leg.prepush) < 0.2 + need:
                     return 'an obstacle'
         return None
@@ -408,7 +419,7 @@ class PushStateMachine:
                 if (point_segment_distance(pos, leg.prepush, leg.push_end) < body_reach
                         or point_segment_distance(pos, leg.obj_start, leg.obj_end) < obj_reach):
                     return label
-        for ob in self.obstacles:
+        for ob in self._pillars(snap):
             for leg in self.legs:
                 if point_segment_distance(ob, leg.obj_start, leg.obj_end) < half + 0.2:
                     return 'an obstacle'
@@ -438,7 +449,7 @@ class PushStateMachine:
             pos = self.position(label, snap) if label != self.target else None
             if pos is not None:
                 out.append((pos, OBJECTS[label].radius + self.p.clearance))
-        out += [(ob, self.p.obstacle_keep) for ob in self.obstacles]
+        out += [(ob, self.p.obstacle_keep) for ob in self._pillars(snap)]
         return out
 
     def _front_hit(self, snap: Snapshot):
@@ -787,14 +798,18 @@ class PushStateMachine:
     def shift_bay(self, dx: float, dy: float) -> None:
         """The bay is really (dx, dy) from where it was believed to be (lidar wall check).
 
-        Move only what was derived from the bay: the end of the current leg (along its own
-        line, so the robot just pushes a bit further or less) and all later legs.
+        Move only what was derived from the bay. On the leg along the front of the bay that
+        is its end (along its own line, so the robot just pushes a bit further or less).
+        The last leg (into the bay) and all later legs move bodily: while driving in, the
+        lidar sees both side walls and the line is slid sideways onto the real opening
+        (follow_line steers onto it), so the robot does not scrape a wall.
         """
         if self.state not in (State.PUSH, State.TURN) or not self.legs:
             return
         for i in range(self.leg_i, len(self.legs)):
             leg = self.legs[i]
-            if i == self.leg_i and self.state == State.PUSH:
+            last = i == len(self.legs) - 1
+            if i == self.leg_i and self.state == State.PUSH and not last:
                 k = dot((dx, dy), leg.u)
                 leg.obj_end = (leg.obj_end[0] + leg.u[0] * k, leg.obj_end[1] + leg.u[1] * k)
                 leg.push_end = (leg.push_end[0] + leg.u[0] * k, leg.push_end[1] + leg.u[1] * k)
