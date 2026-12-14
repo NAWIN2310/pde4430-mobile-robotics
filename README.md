@@ -419,6 +419,13 @@ only tested in Gazebo.
   it. While driving into the bay, the lidar also measures the side walls (sideways) and
   the back wall either side of the large sphere (depth). In Gazebo the small sphere had
   been let go on the strip because of exactly this kind of error.
+* Mapped pillar centres are estimates (~0.1 m off). When a route built on them still meets
+  a pillar, the point where it was met is added to the map (it used to be ignored as
+  "already known", so re-planning repeated the same route until the robot gave up), and if
+  no route fits with the normal berth, one with 85 % of it is tried before asking for help.
+  With pillar estimates 0.10-0.15 m off in the kinematic test, all three objects were
+  delivered in 12/12 runs (before: 9/12, stuck 4 times). In Gazebo the cylinder had
+  stopped with "no clear route to the pre-push pose".
 * Look before declaring success: after backing out of the bay the robot stands for 2.5 s
   and checks with the camera that the object really is in place; if not, it pushes again
   (straight down its slot line). The large sphere must be at least 0.75 m deep to count,

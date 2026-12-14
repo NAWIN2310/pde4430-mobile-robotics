@@ -119,6 +119,7 @@ class Params:
                                     # so only start when the lidar sides are at least this clear
     fold_clear_cage: float = 0.85   # m reversed before folding after unhooking the large sphere
                                     # (folding sweeps the fingertips out: be clear of the bay first)
+    route_keep_scales: tuple = (1.0, 0.85)   # berth around pillars/objects, tried in turn
     max_corrections: int = 2        # extra pushes after a delivery check fails
     verify_time: float = 2.5        # s standing outside the bay, looking, before declaring DONE
     large_min_depth: float = 0.75   # m; the large sphere only counts as delivered this deep
@@ -259,6 +260,7 @@ class PushStateMachine:
         self.replans = 0
         self.corrections = 0
         self._straight_in = False
+        self._keep_scale = 1.0
         # Where the robot left each object it pushed: label -> (x, y, time). Kept across
         # targets, because the camera often cannot re-observe an object after pushing it.
         self.predictions = getattr(self, 'predictions', {})
@@ -467,8 +469,8 @@ class PushStateMachine:
         for label in OBJECTS:
             pos = self.position(label, snap) if label != self.target else None
             if pos is not None:
-                out.append((pos, OBJECTS[label].radius + self.p.clearance))
-        out += [(ob, self.p.obstacle_keep) for ob in self._pillars(snap)]
+                out.append((pos, OBJECTS[label].radius + self.p.clearance * self._keep_scale))
+        out += [(ob, self.p.obstacle_keep * self._keep_scale) for ob in self._pillars(snap)]
         return out
 
     def _front_hit(self, snap: Snapshot):
@@ -521,7 +523,11 @@ class PushStateMachine:
             pos = self.position(label, snap)
             if pos is not None and dist(hit, pos) < spec.radius + 0.35:
                 return False
-        if all(dist(hit, o) > 0.35 for o in self.obstacles):
+        # Add what was actually met, even next to an already mapped pillar: a mapped centre
+        # is an estimate, and when a route built on it still runs into the pillar, re-planning
+        # with the same map would only repeat it. The extra point widens the pillar on the
+        # side where it was really met.
+        if all(dist(hit, o) > 0.12 for o in self.obstacles):
             self.obstacles.append(hit)
         return True
 
@@ -551,8 +557,7 @@ class PushStateMachine:
             self.waypoints = []           # the lookout route is re-planned with the new obstacle
             self._set(State.SEARCH, 'searching: re-routing around an obstacle')
             return 0.0, 0.0
-        self._start_leg(snap)
-        if not self._route_clear(snap):
+        if not self._replan_route(snap):
             self._set(State.BLOCKED, 'no clear route around the obstacle: take over manually')
             return 0.0, 0.0
         self.message = f'leg {self.leg_i + 1}: re-routing around an obstacle'
@@ -566,8 +571,22 @@ class PushStateMachine:
             # (radius + target_clear) / 0.8, so even the 80 % route check keeps the robot's
             # side (and folded claws) well clear of the target: brushing it moves it.
             out.append((self.legs[self.leg_i].obj_start,
-                        (OBJECTS[self.target].radius + self.p.target_clear) / 0.8))
+                        (OBJECTS[self.target].radius + self.p.target_clear * self._keep_scale) / 0.8))
         return out
+
+    def _replan_route(self, snap: Snapshot) -> bool:
+        """Plan the approach route again, with a narrower berth if the normal one finds no
+        way through. Mapped pillar centres are estimates (~0.1 m), so a gap that is really
+        wide enough can look closed with the full margins. Even at the smallest scale the
+        folded robot clears a 0.2 m pillar's surface (85 %: ~0.24 m from the centre to the robot's side)."""
+        for scale in self.p.route_keep_scales:
+            self._keep_scale = scale
+            self._start_leg(snap)
+            if self._straight_in or self._route_clear(snap):
+                if scale < 1.0:
+                    self.message += f' (narrow route, {scale:.0%} berth)'
+                return True
+        return False
 
     def _start_leg(self, snap: Snapshot) -> None:
         leg = self.legs[self.leg_i]
@@ -735,6 +754,7 @@ class PushStateMachine:
             self._set(State.FAILED, problem)
             return 0.0, 0.0
         self.leg_i = 0
+        self._keep_scale = 1.0
         self._start_leg(snap)
         return 0.0, 0.0
 
@@ -763,8 +783,7 @@ class PushStateMachine:
             return self._start_avoid(snap, 'approach')
         if not self._straight_in and not self._route_clear(snap):
             # Something newly seen is in the way: re-route around it from here.
-            self._start_leg(snap)
-            if not self._route_clear(snap):
+            if not self._replan_route(snap):
                 self._set(State.BLOCKED, 'no clear route to the pre-push pose: take over manually')
                 return 0.0, 0.0
             self.message = f'leg {self.leg_i + 1}: re-routing around an object'
@@ -939,6 +958,7 @@ class PushStateMachine:
             self._set(State.PLAN, 'replanning')
         elif self.leg_i + 1 < len(self.legs):
             self.leg_i += 1
+            self._keep_scale = 1.0
             self._start_leg(snap)
         else:
             # Look before declaring success: wheel slip while pushing shifts the robot's
