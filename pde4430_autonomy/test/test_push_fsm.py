@@ -372,3 +372,32 @@ def test_pillar_on_the_push_line_is_pushed_round_not_failed(label):
     assert fsm.state == State.DONE, fsm.message
     assert len(fsm.legs) == 3
     assert in_bay(label, sim.objects[label])
+
+
+@pytest.mark.parametrize('offset', [0.2, 0.35, 0.45])
+def test_cylinder_mapped_as_a_pillar_does_not_block_its_own_push(offset):
+    """Gazebo: 'FAILED | cylinder | no room behind the object (an obstacle in the way)'.
+    The lidar sees the cylinder as a pillar; after odometry drift the mapped spot sat more
+    than 0.3 m from the camera estimate, so the cylinder blocked its own pre-push pose.
+    A mapped pillar that close to the target is the target: it must not block the push."""
+    label = 'cylinder'
+    probe = PushStateMachine(world_params())
+    probe.start(label)
+    sim = KinematicSim({label: DEFAULT[label]}, see_everything=True)
+    while probe.state in (State.SEARCH, State.PLAN) and sim.t < 60:
+        sim.sense(); v, w = probe.step(sim.snapshot()); sim.move(v, w); sim.t += 0.05
+    leg = probe.legs[0]
+    obj = leg.obj_start
+    # stale map entry of the cylinder, shifted towards the pre-push pose (worst case)
+    ux, uy = leg.prepush[0] - obj[0], leg.prepush[1] - obj[1]
+    n = math.hypot(ux, uy)
+    ghost = (obj[0] + ux / n * offset, obj[1] + uy / n * offset)
+
+    fsm = PushStateMachine(world_params())
+    fsm.start(label)
+    fsm.obstacles = [ghost]
+    sim = KinematicSim({label: DEFAULT[label]}, see_everything=True)
+    while fsm.active and sim.t < 400:
+        sim.sense(); v, w = fsm.step(sim.snapshot()); sim.move(v, w); sim.t += 0.05
+    assert fsm.state == State.DONE, fsm.message
+    assert in_bay(label, sim.objects[label])

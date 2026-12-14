@@ -119,6 +119,10 @@ class Params:
                                     # so only start when the lidar sides are at least this clear
     fold_clear_cage: float = 0.85   # m reversed before folding after unhooking the large sphere
                                     # (folding sweeps the fingertips out: be clear of the bay first)
+    target_pillar_clear: float = 0.5   # m beyond the target's radius: a mapped "pillar" this
+                                       # close to the target is the target itself (lidar sees
+                                       # the cylinder as a pillar; its map spot and the camera
+                                       # estimate can differ by 0.3 m+ after odometry drift)
     route_keep_scales: tuple = (1.0, 0.85)   # berth around pillars/objects, tried in turn
     max_corrections: int = 2        # extra pushes after a delivery check fails
     verify_time: float = 2.5        # s standing outside the bay, looking, before declaring DONE
@@ -373,9 +377,12 @@ class PushStateMachine:
         large sphere, the lidar mapping can take it for a pillar."""
         objs = []
         for label in OBJECTS:
-            pos = self.position(label, snap) if label != self.target else self.object_estimate(snap)
+            if label == self.target:
+                pos, extra = self.object_estimate(snap), self.p.target_pillar_clear
+            else:
+                pos, extra = self.position(label, snap), 0.2
             if pos is not None:
-                objs.append((pos, OBJECTS[label].radius + 0.2))
+                objs.append((pos, OBJECTS[label].radius + extra))
         return [ob for ob in self.obstacles if all(dist(ob, p) > r for p, r in objs)]
 
     def _candidate_plans(self, obj, snap: Snapshot):
