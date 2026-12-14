@@ -110,6 +110,11 @@ class Params:
     release_time: float = 1.5       # s standing still with claws opening before reversing
                                     # (they ramp at 1.2 rad/s; reversing early drags the object)
     fold_clear: float = 0.35        # m reversed before folding (claw tips must clear the object)
+    cage: int = 1                   # 1 = curl the fingertips round the large sphere while pushing
+    cage_side_clear: float = 0.45   # m; unfolding the fingertips sweeps out to 0.58 m to the side,
+                                    # so only start when the lidar sides are at least this clear
+    fold_clear_cage: float = 0.85   # m reversed before folding after unhooking the large sphere
+                                    # (folding sweeps the fingertips out: be clear of the bay first)
     carry_through: int = 1          # 1 = keep gripping a small object and turn onto the next leg
                                     # (no release / re-approach between legs)
     carry_turn_speed: float = 0.30  # rad/s while turning on the spot with a small object gripped
@@ -493,32 +498,50 @@ class PushStateMachine:
         """Claw mode for the current state.
 
         Folded (compact) while driving around; open when lined up; once the object reaches
-        the pusher plate: grip a small object, or guide (hug) the large sphere; open again
-        to let go, and fold only after reversing far enough for the claw tips to clear it.
+        the pusher plate: grip a small object, or hug the large sphere and curl the fingertips
+        round its front (cage); let go (release / unhook), and fold only after reversing far
+        enough for the claws and fingertips to clear the object and the bay.
         """
         if self.state == State.ALIGN:
             return 'open' if self._align_open_t is not None else 'fold'
         if self.state == State.APPROACH and self._opening_early(snap):
             return 'open'
+        large = self.target == 'large_sphere'
+        caging = large and bool(self.p.cage)
         if self.state == State.TURN:
             self._near_object = True
-            return 'guide' if self.target == 'large_sphere' else 'grip'
+            return self._hold_large(snap) if large else 'grip'
         if self.state == State.PUSH:
             self._near_object = True
             if self._push_progress >= self.p.standoff - 0.03:
-                return 'guide' if self.target == 'large_sphere' else 'grip'
+                return self._hold_large(snap) if large else 'grip'
             return 'open'
         if self.state == State.BACK_OFF:
             backed = dist(snap.pose[:2], self._back_start) if self._back_start else 0.0
-            if backed >= self.p.fold_clear:
+            if backed >= (self.p.fold_clear_cage if caging else self.p.fold_clear):
                 self._near_object = False
                 return 'fold'
             # Let go of a small object by opening only a little: a fully open claw (0.76 m)
-            # would hit the bay walls. The large sphere is in the middle slot: open is fine.
-            return 'open' if self.target == 'large_sphere' else 'release'
+            # would hit the bay walls. The large sphere: straighten the fingertips (unhook);
+            # without fingertips, open (it is in the middle slot).
+            if large:
+                return 'unhook' if caging else 'open'
+            return 'release'
         # Anywhere else: fold, unless reversing was cut short and the object is still
         # right in front (folding would swing the claw tips into it).
-        return 'open' if self._near_object else 'fold'
+        if self._near_object:
+            return 'unhook' if caging else 'open'
+        return 'fold'
+
+    def _hold_large(self, snap: Snapshot) -> str:
+        """Hug the large sphere; curl the fingertips round its front once there is room."""
+        if not self.p.cage:
+            return 'guide'
+        if self.gripper == 'cage':
+            return 'cage'                       # already round the sphere: keep it
+        if min(snap.left_min, snap.right_min) > self.p.cage_side_clear:
+            return 'cage'
+        return 'guide'
 
     def _opening_early(self, snap: Snapshot) -> bool:
         """Open the claws on the last stretch of the approach, before lining up.
@@ -714,6 +737,25 @@ class PushStateMachine:
                 self._set(State.BACK_OFF, 'object slipped out of the claws: backing off to replan')
                 return 0.0, 0.0
         return v, w
+
+    def shift_bay(self, dx: float, dy: float) -> None:
+        """The bay is really (dx, dy) from where it was believed to be (lidar wall check).
+
+        Move only what was derived from the bay: the end of the current leg (along its own
+        line, so the robot just pushes a bit further or less) and all later legs.
+        """
+        if self.state not in (State.PUSH, State.TURN) or not self.legs:
+            return
+        for i in range(self.leg_i, len(self.legs)):
+            leg = self.legs[i]
+            if i == self.leg_i and self.state == State.PUSH:
+                k = dot((dx, dy), leg.u)
+                leg.obj_end = (leg.obj_end[0] + leg.u[0] * k, leg.obj_end[1] + leg.u[1] * k)
+                leg.push_end = (leg.push_end[0] + leg.u[0] * k, leg.push_end[1] + leg.u[1] * k)
+            else:
+                for name in ('obj_start', 'obj_end', 'prepush', 'push_end'):
+                    px, py = getattr(leg, name)
+                    setattr(leg, name, (px + dx, py + dy))
 
     def _turn_lead(self) -> float:
         """How early to start the arc turn with the large sphere, so the arc ends on the next

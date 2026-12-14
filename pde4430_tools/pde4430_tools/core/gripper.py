@@ -1,8 +1,11 @@
 """Claw gripper modes (ROS-independent).
 
-Joint angle convention (both claws): 0 = folded inwards (spawn pose), positive = swung
-outwards. Angles come from the claw geometry in pusher_bot.urdf.xacro
-(docs/claw_states.png shows each pose).
+Each mode sets two joint targets per side: the claw hinge and the fingertip hinge.
+
+Claw angle convention (both claws): 0 = folded inwards (spawn pose), positive = swung
+outwards. Fingertip convention: 0 = folded back along the outside of the claw (spawn pose),
+3.05 = straight on from the claw, more = curled inwards. Angles come from the geometry in
+pusher_bot.urdf.xacro (docs/claw_states.png shows each pose).
 """
 
 # Default target angle per mode (rad). Overridable through ROS parameters.
@@ -12,9 +15,21 @@ MODES = {
     'grip': 0.10,   # closes past a 0.1 m object's centre; the torque limit makes it a gentle squeeze
     'guide': 1.33,  # runs along the large sphere's sides with ~2 cm play
     'release': 0.90,  # wide enough to let go cleanly (0.44 m span); still fits inside the bay
+    'cage': 1.33,   # guide, with the fingertips curled round the front of the large sphere
+    'unhook': 1.33,  # guide, fingertips straight: lets go of the large sphere inside the bay
 }
 
-LOWER, UPPER = 0.0, 1.75   # joint limits in the URDF
+# Fingertip targets (rad). Every mode not listed in MODE_FINGER keeps them folded.
+FINGERS = {
+    'stow': 0.0,       # folded back along the claw (spawn pose, inside the start pad)
+    'straight': 3.05,  # straight on from the claw: clear of the sphere, 0.46 m from the centre line
+    'curl': 4.25,      # past the point of touching the sphere (3.75), so with the 1 N m torque
+                       # limit the fingertip rests on it ~6 cm in front of its widest point
+}
+MODE_FINGER = {'cage': 'curl', 'unhook': 'straight'}
+
+LOWER, UPPER = 0.0, 1.75   # claw joint limits in the URDF
+F_LOWER, F_UPPER = 0.0, 4.45   # fingertip joint limits in the URDF
 
 
 def target_for(mode: str, modes: dict = None) -> float:
@@ -23,6 +38,14 @@ def target_for(mode: str, modes: dict = None) -> float:
     if mode not in modes:
         raise ValueError(f'unknown gripper mode {mode!r}; use one of {sorted(modes)}')
     return min(UPPER, max(LOWER, float(modes[mode])))
+
+
+def finger_target_for(mode: str, fingers: dict = None) -> float:
+    """Fingertip target for a gripper mode (folded unless the mode needs them)."""
+    fingers = fingers or FINGERS
+    if mode not in MODES:
+        raise ValueError(f'unknown gripper mode {mode!r}; use one of {sorted(MODES)}')
+    return min(F_UPPER, max(F_LOWER, float(fingers[MODE_FINGER.get(mode, 'stow')])))
 
 
 def step_toward(current: float, target: float, max_rate: float, dt: float) -> float:

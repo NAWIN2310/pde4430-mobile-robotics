@@ -5,7 +5,7 @@ Publishes:
     estop (std_msgs/Bool)             emergency stop latch
     autonomy/enable (std_msgs/Bool)   start/stop the push_controller (key m)
     autonomy/target (std_msgs/String) object to deliver (keys 1/2/3)
-    gripper/command (std_msgs/String) claw mode (keys o/g/h/f)
+    gripper/command (std_msgs/String) claw mode (keys o/g/h/f/k/u)
 Subscribes (for the status display only):
     scan_summary (pde4430_interfaces/ScanSummary)
     strip_detection (pde4430_interfaces/StripDetection)
@@ -45,6 +45,7 @@ PDE4430 teleop  ------------------------------------------
    +/- : linear speed x1.1 / x0.9      ]/[ : angular speed x1.1 / x0.9
    p   : precision mode (30% speed)    b   : toggle E-STOP
    o/g/h/f : claws open / grip / hug (guide, for the big ball) / fold
+   k/u : big ball: fingertips curl round it (cage) / straighten to let go (unhook)
    1/2/3 : target large sphere / small sphere / cylinder
    m   : start/stop autonomous delivery (any move key also stops it)
    CTRL-C : quit (robot stops)
@@ -59,7 +60,7 @@ MOVE_KEYS = {
 }
 
 TARGET_KEYS = {'1': 'large_sphere', '2': 'small_sphere', '3': 'cylinder'}
-GRIPPER_KEYS = {'o': 'open', 'g': 'grip', 'h': 'guide', 'f': 'fold'}
+GRIPPER_KEYS = {'o': 'open', 'g': 'grip', 'h': 'guide', 'f': 'fold', 'k': 'cage', 'u': 'unhook'}
 # First word of autonomy/status when the push_controller is not driving.
 INACTIVE_STATES = ('OFF', 'IDLE', 'DONE', 'BLOCKED', 'FAILED')
 

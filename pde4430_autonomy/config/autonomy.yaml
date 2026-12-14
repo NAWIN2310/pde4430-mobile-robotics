@@ -21,6 +21,9 @@ push_controller:
     fold_clear: 0.35        # m reversed before folding the claws (tips must clear the object)
     open_early: 0.0         # m before the pre-push pose where the claws may open (0 = only after
                             # stopping and facing the object, the safest)
+    cage: 1                 # 1 = curl the fingertips round the large sphere while pushing it
+    cage_side_clear: 0.45   # m; only unfold the fingertips with this much room on both sides
+    fold_clear_cage: 0.85   # m reversed after unhooking before folding (clear of the bay first)
     carry_through: 1        # 1 = keep hold of the object and turn onto the next leg (no re-grab)
     carry_turn_speed: 0.30  # rad/s turning on the spot with a small object gripped
     carry_arc_speed: 0.12   # m/s forward while turning with the large sphere hugged (= push_speed:

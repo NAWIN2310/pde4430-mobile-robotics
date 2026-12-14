@@ -8,6 +8,8 @@
     base_link       at wheel-axle height
     pusher          fixed, narrow, tall pusher plate at the front
     left_claw / right_claw  claws on vertical hinges (revolute, position-controlled)
+    left_finger / right_finger  fingertips hinged at the claw tips (revolute, position-
+                    controlled); folded back along the claws until they are needed
     lidar_link      2D lidar on a short mast, 0.43 m above ground (below the 0.5 m bay walls)
     camera_link     camera on a rear pole, 0.58 m above ground, pitched 0.5 rad down
     camera_optical_frame  ROS optical convention (z forward, x right, y down)
@@ -59,7 +61,13 @@
   <xacro:property name="claw_h" value="0.29"/>
   <xacro:property name="claw_cz" value="${0.165 - wheel_r}"/>
   <xacro:property name="claw_fold_yaw" value="-0.83"/>
-  <xacro:property name="claw_effort" value="3.0"/>    <!-- N m: limits the squeeze (about 12 N at the contact) -->
+  <xacro:property name="claw_effort" value="3.0"/>
+  <!-- Fingertips: a second hinge at each claw tip. Folded back along the outside of the claw
+       at spawn; curled inwards they wrap round the FRONT of the large sphere (the claws alone
+       only reach its near half, so it could roll away forwards). -->
+  <xacro:property name="finger_len" value="0.25"/>
+  <xacro:property name="finger_off" value="0.013"/>  <!-- beside the claw, on its outer face -->
+  <xacro:property name="finger_effort" value="1.0"/>  <!-- N m: presses the sphere back onto the plate -->    <!-- N m: limits the squeeze (about 12 N at the contact) -->
 
   <!-- ===================== Inertia macros ===================== -->
   <xacro:macro name="box_inertial" params="m x y z *origin">
@@ -207,6 +215,36 @@
       <limit lower="0" upper="1.75" effort="${claw_effort}" velocity="2.0"/>
       <dynamics damping="0.3" friction="0.0"/>
     </joint>
+
+    <!-- Fingertip. Angle 0 = folded back along the outside of the claw (spawn pose, so the
+         robot still fits the start pad); 3.05 = straight on from the claw; more = curled
+         inwards round the object. -->
+    <link name="${side}_finger">
+      <visual>
+        <origin xyz="${finger_len/2} 0 0"/>
+        <geometry><box size="${finger_len} ${claw_t} ${claw_h}"/></geometry>
+        <material name="plough_grey"/>
+      </visual>
+      <collision>
+        <origin xyz="${finger_len/2} 0 0"/>
+        <geometry><box size="${finger_len} ${claw_t} ${claw_h}"/></geometry>
+      </collision>
+      <visual>
+        <geometry><cylinder radius="0.006" length="${claw_h}"/></geometry>
+        <material name="black"/>
+      </visual>
+      <xacro:box_inertial m="0.08" x="${finger_len}" y="${claw_t}" z="${claw_h}">
+        <origin xyz="${finger_len/2} 0 0"/>
+      </xacro:box_inertial>
+    </link>
+    <joint name="${side}_finger_joint" type="revolute">
+      <parent link="${side}_claw"/>
+      <child link="${side}_finger"/>
+      <origin xyz="${claw_len} ${reflect*finger_off} 0" rpy="0 0 ${reflect*3.05}"/>
+      <axis xyz="0 0 ${-reflect}"/>
+      <limit lower="0" upper="4.45" effort="${finger_effort}" velocity="3.0"/>
+      <dynamics damping="0.1" friction="0.0"/>
+    </joint>
   </xacro:macro>
   <xacro:claw side="left" reflect="1"/>
   <xacro:claw side="right" reflect="-1"/>
@@ -308,6 +346,8 @@
   <gazebo reference="pusher"><mu1>0.3</mu1><mu2>0.3</mu2></gazebo>
   <gazebo reference="left_claw"><mu1>0.8</mu1><mu2>0.8</mu2></gazebo>
   <gazebo reference="right_claw"><mu1>0.8</mu1><mu2>0.8</mu2></gazebo>
+  <gazebo reference="left_finger"><mu1>0.8</mu1><mu2>0.8</mu2></gazebo>
+  <gazebo reference="right_finger"><mu1>0.8</mu1><mu2>0.8</mu2></gazebo>
 
   <gazebo>
     <plugin filename="gz-sim-diff-drive-system" name="gz::sim::systems::DiffDrive">
@@ -352,6 +392,30 @@
       <i_min>-1</i_min>
       <cmd_max>${claw_effort}</cmd_max>
       <cmd_min>-${claw_effort}</cmd_min>
+    </plugin>
+    <!-- Fingertips: weaker (1 N m), so a curled finger rests on the sphere and presses it
+         back onto the plate rather than squeezing hard. -->
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>left_finger_joint</joint_name>
+      <topic>/finger_left/cmd_pos</topic>
+      <p_gain>6</p_gain>
+      <i_gain>0.2</i_gain>
+      <d_gain>0.3</d_gain>
+      <i_max>0.5</i_max>
+      <i_min>-0.5</i_min>
+      <cmd_max>${finger_effort}</cmd_max>
+      <cmd_min>-${finger_effort}</cmd_min>
+    </plugin>
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>right_finger_joint</joint_name>
+      <topic>/finger_right/cmd_pos</topic>
+      <p_gain>6</p_gain>
+      <i_gain>0.2</i_gain>
+      <d_gain>0.3</d_gain>
+      <i_max>0.5</i_max>
+      <i_min>-0.5</i_min>
+      <cmd_max>${finger_effort}</cmd_max>
+      <cmd_min>-${finger_effort}</cmd_min>
     </plugin>
   </gazebo>
 

@@ -48,3 +48,10 @@ gripper_controller:
       grip: 0.10             # past contact on a 0.1 m object; torque limit = gentle squeeze
       guide: 1.33            # along the large sphere's sides, ~2 cm play
       release: 0.90          # lets go of a small object cleanly without hitting the bay walls
+      cage: 1.33             # guide + fingertips curled round the front of the large sphere
+      unhook: 1.33           # guide + fingertips straight (let go of the large sphere)
+    fingers:                 # fingertip targets (rad): 0 folded back, 3.05 straight, more = curled
+      stow: 0.0
+      straight: 3.05
+      curl: 4.25             # beyond touching (3.75); the 1 N m limit makes it rest on the ball
+    max_finger_rate: 2.5     # rad/s fingertip swing speed

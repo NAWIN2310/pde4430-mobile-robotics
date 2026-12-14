@@ -62,6 +62,7 @@ ros2 run pde4430_tools teleop_keyboard
    z   x   c        b toggle E-STOP, Ctrl-C quit (robot stops)
    1/2/3 target large sphere / small sphere / cylinder, m start/stop autonomy
    o/g/h/f claws open / grip / hug (guide, for the large sphere) / fold
+   k/u     large sphere: fingertips curl round it (cage) / straighten to let go (unhook)
 ```
 
 The teleop status line shows the commanded speed, the closest lidar return in each
@@ -97,7 +98,7 @@ Reset the objects without restarting Gazebo:
 | Requirement from the task | Design choice |
 |---|---|
 | Fit in 0.5 × 0.5 m at spawn | Claws folded at spawn: footprint 0.483 × 0.408 m, computed from the URDF by forward kinematics (`docs/make_claw_figure.py`). The claws swing out only after spawning. |
-| Move the 0.6 m large sphere through a 1.0 m opening | A narrow, tall pusher plate (0.01–0.34 m) pushes the sphere **at its equator**, so it is not lifted over the robot. An earlier low V-plough pushed below the equator and the ball flew over it in testing. In *guide* mode the claws run along the sphere's sides with 2 cm of play, so it cannot roll off. Straight pushes only (§5). |
+| Move the 0.6 m large sphere through a 1.0 m opening | A narrow, tall pusher plate (0.01–0.34 m) pushes the sphere **at its equator**, so it is not lifted over the robot. An earlier low V-plough pushed below the equator and the ball flew over it in testing. In *guide* mode the claws run along the sphere's sides with 2 cm of play. The claws only reach 0.36 m ahead, though, and the sphere's widest point is 0.45 m ahead, so in Gazebo it could still roll forward out of them when the robot slowed or turned. Each claw therefore has a **fingertip** on a second hinge: in *cage* mode the fingertips curl round the **front** of the sphere (contact about 6 cm in front of its widest point) and, with a 1 N m torque limit, press it back onto the plate. Contact only: nothing is attached. |
 | Also handle a 0.2 m sphere and an upright 0.4 m cylinder | In *grip* mode the claws close past the object's centre and hold it against the plate. Their torque is capped at 3 N·m (about 12 N at the contact), so they squeeze gently. The plate starts 0.01 m above the floor, so the small sphere cannot pass under it. The push on the cylinder acts at about 0.17 m, below its centre of mass (0.2 m), so it does not tip: tipping needs μ·h > r. |
 | Objects are moved by contact only | Claws are ordinary revolute joints driven by Gazebo's `JointPositionController`. Nothing is attached or teleported. |
 | Drive around obstacles | Claws *fold* into a compact V while driving, *open* (0.76 m mouth) only when lined up behind an object. |
@@ -114,10 +115,18 @@ Reset the objects without restarting Gazebo:
 | open | 1.60 rad | Lined up behind an object, about to push |
 | grip | 0.10 rad | Holding the small sphere or the cylinder |
 | guide | 1.33 rad | Hugging the large sphere's sides while pushing |
+| release | 0.90 rad | Letting go of a small object inside the bay (fits between the walls) |
+| cage | 1.33 rad + fingertips 4.25 rad | Large sphere: fingertips curled round its front while pushing and turning |
+| unhook | 1.33 rad + fingertips 3.05 rad | Large sphere: fingertips straight to let go inside the bay (0.46 m reach, walls at 0.50 m) |
+
+The fingertips (joint 0 = folded back along the outside of the claw) stay folded in every
+other mode, so the robot still fits the start pad at spawn (0.493 m × 0.454 m). Unfolding
+them sweeps 0.58 m out to the side, so autonomy only does it with room on both sides
+(lidar) and folds them again only once it has reversed clear of the bay.
 
 The robot is defined in [`pde4430_robot/urdf/pusher_bot.urdf.xacro`](pde4430_robot/urdf/pusher_bot.urdf.xacro).
 Every link has collision and inertial properties. Sensors and the drive use the
-Gazebo Harmonic systems `DiffDrive`, `JointStatePublisher`, `JointPositionController` (claws),
+Gazebo Harmonic systems `DiffDrive`, `JointStatePublisher`, `JointPositionController` (claws and fingertips),
 `gpu_lidar` and `camera`.
 
 ---
@@ -190,12 +199,12 @@ go through it, and a non-zero teleop command always wins.
 | `teleop_keyboard` | tools | `scan_summary`, `strip_detection`, `autonomy/status`, `gripper/state` | `cmd_vel_in`, `estop`, `autonomy/enable`, `autonomy/target`, `gripper/command` | Sticky-key driving, speed scaling, precision mode, e-stop, autonomy control, live status line |
 | `cmd_vel_safety` | tools | `cmd_vel_in`, `cmd_vel_auto`, `estop`, `scan_summary` | `cmd_vel` | Picks the command source (teleop over autonomy), clamps speed, ramps acceleration, watchdog, e-stop, optional front slowdown |
 | `odom_fusion` | tools | `wheel_odom`, `imu` | `odom`, TF `odom → base_footprint` | Wheel distance + gyro heading, so wheel slip while spinning does not turn the map |
-| `gripper_controller` | tools | `gripper/command` | `claw_left/cmd_pos`, `claw_right/cmd_pos`, `gripper/state` | Turns a claw mode (fold/open/grip/guide) into joint targets; re-sends them at 2 Hz |
+| `gripper_controller` | tools | `gripper/command` | `claw_left/cmd_pos`, `claw_right/cmd_pos`, `finger_left/cmd_pos`, `finger_right/cmd_pos`, `gripper/state` | Turns a claw mode (fold/open/grip/guide/release/cage/unhook) into claw and fingertip targets, ramped so nothing swings fast; re-sends them at 2 Hz |
 | `scan_monitor` | tools | `scan` | `scan_summary`, `scan_markers` | Closest return per sector (front/left/right/rear); colour-coded arcs in RViz |
 | `strip_detector` | tools | `image` | `strip_detection`, `strip_debug_image`, `strip_mask` | Yellow strip: image offset, size and angle, for steering and display. HSV thresholds can be tuned live |
 | `object_detector` | perception | `image`, `camera_info` | `detections`, `detections/debug_image` | All three objects and the strip, located in metres in `base_footprint` |
 | `world_model` | autonomy | `detections`, `odom`, `world_model/reset` | `world_model`, `world_model/markers` | Smoothed object and bay positions in `odom` |
-| `push_controller` | autonomy | `odom`, `world_model`, `scan_summary`, `autonomy/enable`, `autonomy/target` | `cmd_vel_auto`, `autonomy/status`, `autonomy/plan`, `gripper/command` | Runs the push state machine |
+| `push_controller` | autonomy | `odom`, `world_model`, `scan_summary`, `scan`, `autonomy/enable`, `autonomy/target` | `cmd_vel_auto`, `autonomy/status`, `autonomy/plan`, `gripper/command` | Runs the push state machine |
 
 ### Custom messages (`pde4430_interfaces`)
 
@@ -273,8 +282,9 @@ there is no room for it to pass them.
 view while it is being pushed. The push line is planned from camera observations
 beforehand. The push then follows that line on wheel odometry with cross-track correction,
 and the object's new position is predicted from the gripper geometry. The claws switch
-mode with the state: folded while driving, open when lined up, grip/guide while pushing,
-open again to let go before reversing, and folded only once the tips are clear.
+mode with the state: folded while driving, open when lined up, grip (small objects) or
+cage (large sphere) while pushing and turning, release/unhook to let go before reversing,
+and folded only once the claws and fingertips are clear.
 
 ### State machine
 
@@ -391,6 +401,12 @@ only tested in Gazebo.
 
 * Obstacle avoidance uses only the lidar stop. The grey cylinders are not mapped, so a
   route through them ends in BLOCKED and the operator takes over.
+* Pushing the heavy sphere makes the wheels slip, so odometry over-reads distance and the
+  plan drifts sideways relative to the bay (the camera cannot see the strip past the
+  sphere). While pushing along the front of the bay, `push_controller` checks the bay's
+  side wall with the raw lidar (`core/bay_align.py`) and moves the rest of the plan by the
+  measured error. In the closed-loop test with 20 % slip this takes the sphere from 0.45 m
+  off (against the wall) to 0.09 m from the slot centre.
 * Dead reckoning still drifts slowly (gyro heading is good; distance comes from the
   wheels). Re-observing the bay before the final push limits the effect, but long
   missions accumulate error.

@@ -1,6 +1,7 @@
 """End-to-end logic tests of the push state machine in the kinematic simulator."""
 
 import math
+from types import SimpleNamespace
 import random
 
 import pytest
@@ -246,7 +247,7 @@ def _claw_trace(label, objects):
 
 
 @pytest.mark.parametrize('label,hold', [('small_sphere', 'grip'), ('cylinder', 'grip'),
-                                        ('large_sphere', 'guide')])
+                                        ('large_sphere', 'cage')])
 def test_claw_sequence(label, hold):
     fsm, trace = _claw_trace(label, {label: DEFAULT[label]})
     assert fsm.state == State.DONE, fsm.message
@@ -256,12 +257,15 @@ def test_claw_sequence(label, hold):
     align = [(g, v) for s, g, v in trace if s == State.ALIGN]
     assert align[0][0] == 'fold' and align[-1][0] == 'open'
     assert all(v == 0.0 for g, v in align if g == 'open')     # opens only while standing still
-    assert modes_in(State.PUSH) == {'open', hold}        # open, then hold once it reaches the plate
+    # Open, then hold once it reaches the plate (the large sphere may be hugged ('guide')
+    # for a moment until there is room to unfold the fingertips into the cage).
+    allowed = {'open', hold} | ({'guide'} if hold == 'cage' else set())
+    assert {'open', hold} <= modes_in(State.PUSH) <= allowed
     push = [g for s, g, _ in trace if s == State.PUSH]
     assert push[0] == 'open' and push[-1] == hold
     # Back-off: let go and stand still first, reverse, fold only at the end. Small objects
     # are released with a narrow opening (fits between the bay walls).
-    let_go = 'open' if label == 'large_sphere' else 'release'
+    let_go = 'unhook' if label == 'large_sphere' else 'release'
     back = [(g, v) for s, g, v in trace if s == State.BACK_OFF]
     assert back[0] == (let_go, 0.0)
     first_reverse = next(i for i, (_, v) in enumerate(back) if v < 0)
@@ -328,5 +332,20 @@ def test_large_sphere_carried_through_on_an_arc():
     assert fsm.state == State.DONE, fsm.message
     turn = [(g, v) for s, g, v in trace if s == State.TURN]
     if len(fsm.legs) == 2:
-        assert turn and all(g == 'guide' for g, _ in turn)
+        assert turn and all(g == 'cage' for g, _ in turn)   # fingertips round it all the way
         assert all(v > 0 for _, v in turn[1:-1])     # moving forward while turning
+
+
+def test_cage_waits_for_room_to_unfold_the_fingertips():
+    fsm = PushStateMachine(world_params())
+    fsm.target = 'large_sphere'
+    snap = SimpleNamespace(left_min=0.3, right_min=2.0)
+    fsm.gripper = 'guide'
+    assert fsm._hold_large(snap) == 'guide'      # a pillar 0.3 m to the side: not yet
+    snap.left_min = 1.0
+    assert fsm._hold_large(snap) == 'cage'
+    snap.left_min = 0.3
+    fsm.gripper = 'cage'
+    assert fsm._hold_large(snap) == 'cage'       # already round the sphere: keep holding
+    fsm.p.cage = 0
+    assert fsm._hold_large(snap) == 'guide'      # fingertips switched off

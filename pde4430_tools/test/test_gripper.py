@@ -28,3 +28,26 @@ def test_step_toward_ramps_and_lands():
         n += 1
     assert n == 27                        # 1.6 rad at 1.2 rad/s ~ 1.3 s
     assert step_toward(1.0, 0.1, 1.2, 0.05) == 1.0 - 0.06
+
+
+def test_fingertips_only_unfold_for_the_large_sphere_modes():
+    from pde4430_tools.core.gripper import MODES, finger_target_for
+    for mode in MODES:
+        f = finger_target_for(mode)
+        if mode == 'cage':
+            assert f == 4.25                     # curled round the front of the sphere
+        elif mode == 'unhook':
+            assert f == 3.05                     # straight: lets go
+        else:
+            assert f == 0.0, mode                # folded back along the claw
+
+
+def test_cage_and_unhook_keep_the_claws_in_the_hug_position():
+    from pde4430_tools.core.gripper import target_for
+    assert target_for('cage') == target_for('unhook') == target_for('guide')
+
+
+def test_teleop_has_cage_and_unhook_keys():
+    import importlib.util, pathlib
+    src = (pathlib.Path(__file__).parents[1] / 'pde4430_tools' / 'teleop_keyboard.py').read_text()
+    assert "'k': 'cage'" in src and "'u': 'unhook'" in src

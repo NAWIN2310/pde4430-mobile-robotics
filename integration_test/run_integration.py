@@ -24,6 +24,9 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 WS = os.path.dirname(HERE)
 TARGET = sys.argv[1] if len(sys.argv) > 1 else 'large_sphere'
+# Wheel slip while pushing: odometry over-reads the distance by this fraction whenever an
+# object is being pushed (e.g. 0.2 = 20 %). Heading stays exact (the gyro handles that).
+SLIP = float(os.environ.get('SLIP', '0'))
 STUBS = os.path.join(tempfile.gettempdir(), 'pde4430_rosstubs')
 subprocess.run([sys.executable, os.path.join(HERE, 'make_stubs.py'), STUBS, WS], check=True,
                stdout=subprocess.DEVNULL)
@@ -56,6 +59,7 @@ START = (0.0, -2.677, math.pi / 2)
 OBJ_BGR = {'large_sphere': (255, 0, 0), 'small_sphere': (0, 0, 255), 'cylinder': (0, 200, 0)}
 objects = {'large_sphere': [2.2, 0.0], 'small_sphere': [-2.2, -1.5], 'cylinder': [-2.5, 2.5]}
 pose = list(START)
+odom_pose = list(START)      # what wheel odometry believes (drifts with SLIP while pushing)
 
 # Static boxes (x0, x1, y0, y1): arena walls and bay walls (from the world SDF).
 BOXES = [(-4.05, 4.05, 3.95, 4.05), (-4.05, 4.05, -4.05, -3.95), (-4.05, -3.95, -4.05, 4.05),
@@ -160,8 +164,8 @@ def raycast():
 
 
 def odom_msg():
-    ox, oy = world_to_local(START, pose[0], pose[1])
-    th = wrap(pose[2] - START[2])
+    ox, oy = world_to_local(START, odom_pose[0], odom_pose[1])
+    th = wrap(odom_pose[2] - START[2])
     m = Odometry()
     m.pose.pose.position.x, m.pose.pose.position.y = ox, oy
     m.pose.pose.orientation.z, m.pose.pose.orientation.w = math.sin(th / 2), math.cos(th / 2)
@@ -173,11 +177,17 @@ def move(v, w, dt):
     pose[0] += v * math.cos(pose[2]) * dt
     pose[1] += v * math.sin(pose[2]) * dt
     pose[2] = wrap(pose[2] + w * dt)
+    pushing = False
     for label, obj in objects.items():
         spec = OBJECTS[label]
         lx, ly = world_to_local(pose, *obj)
         if 0.0 < lx < spec.seated and abs(ly) < 0.23 + 0.3 * spec.radius:
             obj[0], obj[1] = local_to_world(pose, spec.seated, ly * 0.9)
+            pushing = True
+    k = 1.0 + (SLIP if pushing and v > 0 else 0.0)
+    odom_pose[0] += k * v * math.cos(pose[2]) * dt
+    odom_pose[1] += k * v * math.sin(pose[2]) * dt
+    odom_pose[2] = pose[2]
 
 
 # ------------------------------------------------------------------ run
@@ -213,7 +223,9 @@ while _Clock.t < 900:
     wm.subs['odom'](o)
     ctl.subs['odom'](o)
     if step % 2 == 0:                       # 10 Hz lidar
-        scanmon.subs['scan'](raycast())
+        scan = raycast()
+        scanmon.subs['scan'](scan)
+        ctl.subs['scan'](scan)
         route(scanmon, 'scan_summary', [ctl, safety, teleop])
         scanmon.pubs['scan_markers'].sent = []
     if step % 4 == 0:                       # 5 Hz camera (enough for the logic)
