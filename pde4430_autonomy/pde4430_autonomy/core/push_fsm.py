@@ -115,6 +115,8 @@ class Params:
                                     # so only start when the lidar sides are at least this clear
     fold_clear_cage: float = 0.85   # m reversed before folding after unhooking the large sphere
                                     # (folding sweeps the fingertips out: be clear of the bay first)
+    stage_options: tuple = (0.6, 1.3, 1.7)   # other turning-point distances (m) to try when the
+                                             # push line past the default one is blocked
     carry_through: int = 1          # 1 = keep gripping a small object and turn onto the next leg
                                     # (no release / re-approach between legs)
     carry_turn_speed: float = 0.30  # rad/s while turning on the spot with a small object gripped
@@ -330,17 +332,52 @@ class PushStateMachine:
         ax, ay = bay.axis
         return x + ax * lateral, y + ay * lateral
 
-    def plan_legs(self, obj, bay):
-        """One straight leg if the object is already lined up with its slot, else two."""
+    def plan_legs(self, obj, bay, stage_distance=None):
+        """One straight leg if the object is already lined up with its slot, else two
+        (via a turning point `stage_distance` in front of the opening)."""
+        stage_distance = self.p.stage_distance if stage_distance is None else stage_distance
         goal = self.slot_point(bay, self.p.slots[self.target][0])
-        stage = self.slot_point(bay, -self.p.stage_distance)
+        stage = self.slot_point(bay, -stage_distance)
         rel = (obj[0] - bay.cx, obj[1] - bay.cy)
         depth = dot(rel, (bay.nx, bay.ny))
         lateral = dot(rel, bay.axis) - self.p.slots[self.target][1]
-        in_corridor = abs(lateral) <= self.p.corridor and depth <= -self.p.stage_distance * 0.5
+        in_corridor = abs(lateral) <= self.p.corridor and depth <= -stage_distance * 0.5
         if in_corridor:
             return [self._make_leg(obj, goal)]
         return [self._make_leg(obj, stage), self._make_leg(stage, goal)]
+
+    def _candidate_plans(self, obj, snap: Snapshot):
+        """Push plans to try, best first.
+
+        1. Straight to a turning point in front of the opening, then in: the default
+           distance first, then the other `stage_options`.
+        2. If an obstacle (pillar) sits on the first push line: push round it through a
+           side-step point on either side of it, then to the turning point, then in.
+        """
+        bay = snap.bay
+        stages = (self.p.stage_distance,) + tuple(self.p.stage_options)
+        for d in stages:
+            yield self.plan_legs(obj, bay, d)
+        half = self.p.guide_half_width if self.target == 'large_sphere' else self.p.grip_half_width
+        half = max(half, OBJECTS[self.target].radius)
+        goal = self.slot_point(bay, self.p.slots[self.target][0])
+        for d in stages:
+            stage = self.slot_point(bay, -d)
+            for ob in self.obstacles:
+                if point_segment_distance(ob, obj, stage) >= half + 0.2:
+                    continue
+                u = (stage[0] - obj[0], stage[1] - obj[1])
+                n = math.hypot(*u)
+                if n < 1e-6:
+                    continue
+                side_dir = (-u[1] / n, u[0] / n)
+                off = half + 0.2 + 0.2          # obstacle radius allowance + margin
+                for sgn in (1.0, -1.0):
+                    via = (ob[0] + side_dir[0] * sgn * off, ob[1] + side_dir[1] * sgn * off)
+                    if dist(via, obj) < 0.3 or dist(via, stage) < 0.3:
+                        continue
+                    yield [self._make_leg(obj, via), self._make_leg(via, stage),
+                           self._make_leg(stage, goal)]
 
     def prepush_blocker(self, snap: Snapshot):
         """Label of something standing where the robot needs to be to start a push."""
@@ -614,14 +651,23 @@ class PushStateMachine:
         if self.delivered(obj, snap.bay):
             self._set(State.DONE, f'{self.target} is in the bay')
             return 0.0, 0.0
-        self.legs = self.plan_legs(obj, snap.bay)
-        blocker = self.push_path_blocker(snap)
-        if blocker is not None:
-            self._set(State.FAILED, f'push path blocked by {blocker}: deliver or move it first')
-            return 0.0, 0.0
-        blocker = self.prepush_blocker(snap)
-        if blocker is not None:
-            self._set(State.FAILED, f'no room behind the object ({blocker} in the way): move it first')
+        # Try turning points at several distances in front of the opening: a pillar or an
+        # object on one push line is usually clear of another. Use the first clear route.
+        problem = None
+        for legs in self._candidate_plans(obj, snap):
+            self.legs = legs
+            blocker = self.push_path_blocker(snap)
+            if blocker is not None:
+                problem = f'push path blocked by {blocker}: deliver or move it first'
+                continue
+            blocker = self.prepush_blocker(snap)
+            if blocker is not None:
+                problem = f'no room behind the object ({blocker} in the way): move it first'
+                continue
+            problem = None
+            break
+        if problem is not None:
+            self._set(State.FAILED, problem)
             return 0.0, 0.0
         self.leg_i = 0
         self._start_leg(snap)

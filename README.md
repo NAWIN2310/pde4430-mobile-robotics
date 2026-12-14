@@ -401,6 +401,10 @@ only tested in Gazebo.
 
 * Obstacle avoidance uses only the lidar stop. The grey cylinders are not mapped, so a
   route through them ends in BLOCKED and the operator takes over.
+* If a pillar the lidar has seen lies on the push line, the planner first tries other
+  turning points in front of the opening (0.9, 0.6, 1.3, 1.7 m), then pushes the object
+  round the pillar through a side-step point (3 legs) instead of giving up. In Gazebo the
+  cylinder used to stop with "push path blocked by an obstacle".
 * Pushing the heavy sphere makes the wheels slip, so odometry over-reads distance and the
   plan drifts sideways relative to the bay (the camera cannot see the strip past the
   sphere). While pushing along the front of the bay, `push_controller` checks the bay's

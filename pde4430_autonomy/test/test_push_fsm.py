@@ -7,7 +7,7 @@ import random
 import pytest
 
 from kinematic_sim import KinematicSim, in_bay, overlapping, world_params
-from pde4430_autonomy.core.geometry import dist
+from pde4430_autonomy.core.geometry import dist, point_segment_distance
 from pde4430_autonomy.core.push_fsm import PushStateMachine, State
 
 # Default object positions in the assessment_bay world (README of the world package).
@@ -349,3 +349,26 @@ def test_cage_waits_for_room_to_unfold_the_fingertips():
     assert fsm._hold_large(snap) == 'cage'       # already round the sphere: keep holding
     fsm.p.cage = 0
     assert fsm._hold_large(snap) == 'guide'      # fingertips switched off
+
+
+@pytest.mark.parametrize('label', ['large_sphere', 'small_sphere', 'cylinder'])
+def test_pillar_on_the_push_line_is_pushed_round_not_failed(label):
+    """Gazebo: the cylinder FAILED with 'push path blocked by an obstacle' (a pillar on the
+    push line). Now the object is pushed round it (3 legs) and still delivered."""
+    probe = PushStateMachine(world_params())
+    probe.start(label)
+    sim = KinematicSim({label: DEFAULT[label]}, see_everything=True)
+    while probe.state in (State.SEARCH, State.PLAN) and sim.t < 60:
+        sim.sense(); v, w = probe.step(sim.snapshot()); sim.move(v, w); sim.t += 0.05
+    leg = probe.legs[0]
+    pillar = ((leg.obj_start[0] + leg.obj_end[0]) / 2, (leg.obj_start[1] + leg.obj_end[1]) / 2)
+
+    fsm = PushStateMachine(world_params())
+    fsm.start(label)
+    fsm.obstacles = [pillar]
+    sim = KinematicSim({label: DEFAULT[label]}, see_everything=True)
+    while fsm.active and sim.t < 400:
+        sim.sense(); v, w = fsm.step(sim.snapshot()); sim.move(v, w); sim.t += 0.05
+    assert fsm.state == State.DONE, fsm.message
+    assert len(fsm.legs) == 3
+    assert in_bay(label, sim.objects[label])
