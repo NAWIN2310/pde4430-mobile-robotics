@@ -21,7 +21,7 @@ efficiency measure.
 
 The camera cannot see past the large sphere while pushing it, so pushing is driven
 by odometry along a line planned beforehand, not by visual servoing. After a leg the
-object's position is predicted from the plough geometry until a fresh camera
+object's position is predicted from the gripper geometry until a fresh camera
 observation replaces it.
 
 States
@@ -52,6 +52,7 @@ class State(str, Enum):
     APPROACH = 'APPROACH'
     ALIGN = 'ALIGN'
     PUSH = 'PUSH'
+    TURN = 'TURN'            # holding the object in the claws, turning onto the next leg
     BACK_OFF = 'BACK_OFF'
     AVOID = 'AVOID'
     DONE = 'DONE'
@@ -62,13 +63,13 @@ class State(str, Enum):
 @dataclass
 class ObjectSpec:
     radius: float
-    seated: float   # distance from base_footprint to object centre when it sits in the plough
+    seated: float   # distance from base_footprint to object centre when it rests on the pusher
 
 
-# Seated offsets follow from the plough geometry: small objects rest against the back
-# plate (0.15 m + r); the large sphere rests on the arm tips (~0.45 m).
+# Seated offsets: every object rests against the pusher plate (front face at x = 0.15 m),
+# so its centre is 0.15 m + r in front of base_footprint.
 OBJECTS = {
-    'large_sphere': ObjectSpec(radius=0.30, seated=0.51),   # rests on the wing tips at its equator
+    'large_sphere': ObjectSpec(radius=0.30, seated=0.45),   # against the pusher plate (0.15 + r)
     'small_sphere': ObjectSpec(radius=0.10, seated=0.25),
     'cylinder': ObjectSpec(radius=0.10, seated=0.25),
 }
@@ -79,34 +80,64 @@ class Params:
     approach_speed: float = 0.20    # m/s, driving to pre-push poses
     push_speed: float = 0.12        # m/s, slow pushes keep objects seated
     w_max: float = 0.8              # rad/s
-    standoff: float = 0.25          # gap between plough and object at the pre-push pose
+    standoff: float = 0.25          # gap between pusher plate and object at the pre-push pose
     clearance: float = 0.45         # min distance from object centre (minus radius) when going around it
     # Goal slot per object: (depth past the strip centre, sideways offset along the strip).
     # Bay interior is 1.0 m wide and 1.2 m deep.
     slots: dict = field(default_factory=lambda: {
         'large_sphere': (0.82, 0.0),     # occupies depth 0.52-1.12 (back wall at 1.20)
-        'small_sphere': (0.25, -0.22),   # front row, one side: depth 0.15-0.35
-        'cylinder': (0.25, 0.22),        # front row, other side
+        # Front row, either side of the large sphere, deep enough (edge 0.30 m past the strip
+        # centre) that a small bounce on release cannot roll it back out. Centre distance to
+        # the large sphere is 0.47 m (0.07 m gap), and the robot (claws included, 0.42 m from
+        # the bay centre line) still fits between the walls.
+        'small_sphere': (0.40, -0.22),
+        'cylinder': (0.40, 0.22),
     })
     stage_distance: float = 0.9     # stage point: this far in front of the strip
     corridor: float = 0.08          # max sideways offset from the bay centre line to push straight in
     opening_half_width: float = 0.5
     replan_distance: float = 0.15   # replan if the object estimate moved more than this
     max_replans: int = 4
-    obstacle_stop: float = 0.55     # lidar front distance that triggers avoidance (plough tips are 0.42 m ahead of the lidar)
+    obstacle_stop: float = 0.55     # lidar front distance that triggers avoidance (folded claw tips are 0.41 m ahead of the lidar)
     obstacle_keep: float = 0.55     # keep-out radius around a recorded obstacle (pillar r ~0.2 + robot)
     avoid_back: float = 0.25        # m reversed before re-planning around an obstacle
-    rear_stop: float = 0.30         # stop reversing when the rear/side lidar sectors are this close
+    rear_stop: float = 0.30         # stop reversing when the rear lidar sector is this close
+    side_stop: float = 0.22         # ...or a side sector this close (something at a rear corner;
+                                    # bay walls beside the robot are ~0.28 m and do not count)
     max_avoid: int = 6              # avoidance attempts per target before BLOCKED
     push_front_stop: float = 0.15   # lidar front distance that blocks PUSH (wall contact)
     back_off: float = 0.4           # m reversed after each leg
+    release_time: float = 1.5       # s standing still with claws opening before reversing
+                                    # (they ramp at 1.2 rad/s; reversing early drags the object)
+    fold_clear: float = 0.35        # m reversed before folding (claw tips must clear the object)
+    cage: int = 1                   # 1 = curl the fingertips round the large sphere while pushing
+    cage_side_clear: float = 0.45   # m; unfolding the fingertips sweeps out to 0.58 m to the side,
+                                    # so only start when the lidar sides are at least this clear
+    fold_clear_cage: float = 0.85   # m reversed before folding after unhooking the large sphere
+                                    # (folding sweeps the fingertips out: be clear of the bay first)
+    carry_through: int = 1          # 1 = keep gripping a small object and turn onto the next leg
+                                    # (no release / re-approach between legs)
+    carry_turn_speed: float = 0.30  # rad/s while turning on the spot with a small object gripped
+    carry_arc_speed: float = 0.12   # m/s forward while turning with the large sphere hugged, the same
+                                    # as push_speed: any slow-down lets the rolling ball run ahead
+    carry_arc_radius: float = 0.6   # m (turning on the spot would flick the ball off the plate)
+    back_off_final: float = 0.9     # m reversed after the last leg (out through the opening)
+    open_time: float = 1.6          # s standing still while the claws open (they ramp at 1.2 rad/s)
+    target_clear: float = 0.50      # m kept between the robot's centre line and the target's edge
+                                    # while driving around it (folded half-width 0.24 + margin)
+    open_early: float = 0.0         # m from the pre-push pose at which the claws may open during
+                                    # APPROACH (0 = only after stopping and turning to face the object)
+    open_side_clear: float = 0.30   # ...only if nothing is this close on either side (open span 0.76 m)
+    open_clear: float = 0.60        # ...and the object's edge is at least this far from the robot
+                                    # (claw tips sweep up to 0.39 m ahead while opening)
     search_speed: float = 0.4       # rad/s
     search_turns: float = 1.0       # full turns at each search spot
     # Lookout points (odom frame, i.e. relative to the start pose: x forward, y left).
     # Defaults spread over the 8 m arena: 1.7 m ahead, and 3.2 m ahead / 1.8 m to each side.
     lookouts: tuple = ((1.7, 0.0), (3.2, 1.8), (3.2, -1.8))
-    plough_half_width: float = 0.234  # swept half-width of the plough when pushing
-    slip_lateral: float = 0.15      # object sideways offset in the plough that counts as slipping
+    grip_half_width: float = 0.234  # swept half-width while gripping: the body (0.234) is wider than the closed claws
+    guide_half_width: float = 0.33  # swept half-width while hugging the large sphere (claws in guide)
+    slip_lateral: float = 0.15      # object sideways offset in the claws that counts as slipping
     fresh_time: float = 0.5         # s, an observation younger than this is "current"
 
 
@@ -224,6 +255,11 @@ class PushStateMachine:
         self.obstacles = getattr(self, 'obstacles', [])
         self.avoids = 0
         self._after_avoid = None
+        self.gripper = 'fold'          # claw mode requested from the gripper (see _gripper_mode)
+        self._near_object = False      # claws around/next to an object: do not fold yet
+        self._align_open_t = None      # time the claws started opening in ALIGN
+        self._push_progress = 0.0
+        self._back_t0 = 0.0
         self._push_start_t = 0.0
         self._back_start = None
         self._replan_after_backoff = False
@@ -249,6 +285,8 @@ class PushStateMachine:
         return self.state not in (State.IDLE, State.DONE, State.BLOCKED, State.FAILED)
 
     def _set(self, state: State, message: str) -> None:
+        if state != State.ALIGN:
+            self._align_open_t = None
         self.state = state
         self.message = message
 
@@ -318,15 +356,20 @@ class PushStateMachine:
         return None
 
     def push_path_blocker(self, snap: Snapshot):
-        """Label of a known non-target object the plough would sweep up on the planned legs."""
-        half = max(self.p.plough_half_width, OBJECTS[self.target].radius)
+        """Label of a known non-target object the claws would sweep up on the planned legs."""
+        half = self.p.guide_half_width if self.target == 'large_sphere' else self.p.grip_half_width
+        half = max(half, OBJECTS[self.target].radius)
         for label in OBJECTS:
             pos = self.position(label, snap) if label != self.target else None
             if pos is None:
                 continue
-            reach = half + OBJECTS[label].radius
+            # The robot body (claws included) sweeps prepush -> push_end, staying behind the
+            # object; the object itself sweeps obj_start -> obj_end.
+            body_reach = half + OBJECTS[label].radius
+            obj_reach = OBJECTS[self.target].radius + OBJECTS[label].radius + 0.03
             for leg in self.legs:
-                if point_segment_distance(pos, leg.obj_start, leg.obj_end) < reach:
+                if (point_segment_distance(pos, leg.prepush, leg.push_end) < body_reach
+                        or point_segment_distance(pos, leg.obj_start, leg.obj_end) < obj_reach):
                     return label
         for ob in self.obstacles:
             for leg in self.legs:
@@ -402,7 +445,8 @@ class PushStateMachine:
 
     def _clear_behind(self, snap: Snapshot) -> bool:
         """Safe to reverse: nothing close behind or beside (the rear corners are beside the lidar)."""
-        return min(snap.rear_min, snap.left_min, snap.right_min) > self.p.rear_stop
+        return (snap.rear_min > self.p.rear_stop
+                and min(snap.left_min, snap.right_min) > self.p.side_stop)
 
     def _avoid(self, snap):
         if (dist(snap.pose[:2], self._back_start) < self.p.avoid_back
@@ -424,9 +468,10 @@ class PushStateMachine:
         The pre-push pose may lie inside the target's circle; the last segment is exempt."""
         out = self._other_objects(snap)
         if self.legs:
-            # (radius + robot half-width 0.234 + margin) / 0.8, so even the 80 % route check
-            # keeps the robot's side clear of the target.
-            out.append((self.legs[self.leg_i].obj_start, (OBJECTS[self.target].radius + 0.34) / 0.8))
+            # (radius + target_clear) / 0.8, so even the 80 % route check keeps the robot's
+            # side (and folded claws) well clear of the target: brushing it moves it.
+            out.append((self.legs[self.leg_i].obj_start,
+                        (OBJECTS[self.target].radius + self.p.target_clear) / 0.8))
         return out
 
     def _start_leg(self, snap: Snapshot) -> None:
@@ -442,12 +487,80 @@ class PushStateMachine:
         """Advance the state machine and return the velocity command (v, w)."""
         handler = {
             State.SEARCH: self._search, State.PLAN: self._plan, State.APPROACH: self._approach,
-            State.ALIGN: self._align, State.PUSH: self._push, State.BACK_OFF: self._back_off,
+            State.ALIGN: self._align, State.PUSH: self._push, State.TURN: self._turn, State.BACK_OFF: self._back_off,
             State.AVOID: self._avoid,
         }.get(self.state)
-        if handler is None:
-            return 0.0, 0.0
-        return handler(snap)
+        cmd = (0.0, 0.0) if handler is None else handler(snap)
+        self.gripper = self._gripper_mode(snap)
+        return cmd
+
+    def _gripper_mode(self, snap: Snapshot) -> str:
+        """Claw mode for the current state.
+
+        Folded (compact) while driving around; open when lined up; once the object reaches
+        the pusher plate: grip a small object, or hug the large sphere and curl the fingertips
+        round its front (cage); let go (release / unhook), and fold only after reversing far
+        enough for the claws and fingertips to clear the object and the bay.
+        """
+        if self.state == State.ALIGN:
+            return 'open' if self._align_open_t is not None else 'fold'
+        if self.state == State.APPROACH and self._opening_early(snap):
+            return 'open'
+        large = self.target == 'large_sphere'
+        caging = large and bool(self.p.cage)
+        if self.state == State.TURN:
+            self._near_object = True
+            return self._hold_large(snap) if large else 'grip'
+        if self.state == State.PUSH:
+            self._near_object = True
+            if self._push_progress >= self.p.standoff - 0.03:
+                return self._hold_large(snap) if large else 'grip'
+            return 'open'
+        if self.state == State.BACK_OFF:
+            backed = dist(snap.pose[:2], self._back_start) if self._back_start else 0.0
+            if backed >= (self.p.fold_clear_cage if caging else self.p.fold_clear):
+                self._near_object = False
+                return 'fold'
+            # Let go of a small object by opening only a little: a fully open claw (0.76 m)
+            # would hit the bay walls. The large sphere: straighten the fingertips (unhook);
+            # without fingertips, open (it is in the middle slot).
+            if large:
+                return 'unhook' if caging else 'open'
+            return 'release'
+        # Anywhere else: fold, unless reversing was cut short and the object is still
+        # right in front (folding would swing the claw tips into it).
+        if self._near_object:
+            return 'unhook' if caging else 'open'
+        return 'fold'
+
+    def _hold_large(self, snap: Snapshot) -> str:
+        """Hug the large sphere; curl the fingertips round its front once there is room."""
+        if not self.p.cage:
+            return 'guide'
+        if self.gripper == 'cage':
+            return 'cage'                       # already round the sphere: keep it
+        if min(snap.left_min, snap.right_min) > self.p.cage_side_clear:
+            return 'cage'
+        return 'guide'
+
+    def _opening_early(self, snap: Snapshot) -> bool:
+        """Open the claws on the last stretch of the approach, before lining up.
+
+        Only near the pre-push pose (the claws stay folded for the long drive between
+        pillars), only when both sides are clear enough for the 0.76 m open span, and only
+        while the object is outside the claws' sweep.
+        """
+        if not self.legs or self.leg_i >= len(self.legs):
+            return False
+        near = dist(snap.pose[:2], self.legs[self.leg_i].prepush) <= self.p.open_early
+        clear = min(snap.left_min, snap.right_min) > self.p.open_side_clear
+        obj = self.object_estimate(snap)
+        if obj is not None:
+            # Never start swinging the claws open with the object inside their sweep: the
+            # tips would bat it away. Once open they stay open (see _gripper_mode).
+            if dist(snap.pose[:2], obj) - OBJECTS[self.target].radius < self.p.open_clear:
+                return self.gripper == 'open'
+        return near and clear
 
     def _search(self, snap):
         if self.object_estimate(snap) is not None and snap.bay is not None:
@@ -557,7 +670,15 @@ class PushStateMachine:
         leg = self.legs[self.leg_i]
         w, done = rotate_to(snap.pose[2], leg.heading, w_max=self.p.w_max * 0.6)
         if not done:
+            self._align_open_t = None
             return 0.0, w
+        # Facing the object and standing still: now open the claws, and wait until they are
+        # fully open before driving in (they swing slowly, so nothing gets hit).
+        if self._align_open_t is None:
+            self._align_open_t = snap.t
+            self.message = f'leg {self.leg_i + 1}: opening the claws'
+        if snap.t - self._align_open_t < self.p.open_time:
+            return 0.0, 0.0
         obj = self.object_estimate(snap)
         if (obj is not None and dist(obj, leg.obj_start) > self.p.replan_distance
                 and self.replans < self.p.max_replans):
@@ -572,6 +693,8 @@ class PushStateMachine:
             self._set(State.FAILED, f'push path blocked by {blocker}: deliver or move it first')
             return 0.0, 0.0
         self._push_start_t = snap.t
+        self._push_progress = 0.0
+        self._align_open_t = None
         self._set(State.PUSH, f'leg {self.leg_i + 1}: pushing')
         return 0.0, 0.0
 
@@ -582,16 +705,25 @@ class PushStateMachine:
             return 0.0, 0.0
         length = dot((leg.push_end[0] - leg.prepush[0], leg.push_end[1] - leg.prepush[1]), leg.u)
         v, w, progress, _ = follow_line(snap.pose, leg.prepush, leg.u, self.p.push_speed)
+        self._push_progress = progress
         remaining = length - progress
-        if remaining <= 0.0:
+        if remaining <= self._turn_lead() and self._carry_on():
+            self.leg_i += 1
+            self._set(State.TURN, f'leg {self.leg_i + 1}/{len(self.legs)}: turning with the {self.target} held')
+            return self._carry_speed(), 0.0
+        if remaining <= 0.0 and not self._carry_on():
             self.predictions[self.target] = (leg.obj_end[0], leg.obj_end[1], snap.t)
             self._back_start = snap.pose[:2]
+            self._back_t0 = snap.t
             self._replan_after_backoff = False
-            self._set(State.BACK_OFF, f'leg {self.leg_i + 1} complete: backing off')
+            self._set(State.BACK_OFF, f'leg {self.leg_i + 1} complete: releasing and backing off')
             return 0.0, 0.0
-        v *= min(1.0, 0.3 + remaining / 0.2)    # ease off over the last 0.2 m
+        if not self._carry_on():
+            # Ease off over the last 0.2 m before letting go. Not when carrying on into a turn:
+            # a rolling ball does not slow down with the robot and would roll off the plate.
+            v *= min(1.0, 0.3 + remaining / 0.2)
 
-        # Slip check: a fresh observation showing the object off to the side of the plough.
+        # Slip check: a fresh observation showing the object off to the side of the claws.
         tr = snap.objects.get(self.target)
         if tr is not None and tr.last_seen > self._push_start_t and snap.t - tr.last_seen < self.p.fresh_time:
             lx, ly = world_to_local(snap.pose, tr.x, tr.y)
@@ -600,14 +732,93 @@ class PushStateMachine:
                 self.corrections += 1
                 self.predictions.pop(self.target, None)
                 self._back_start = snap.pose[:2]
+                self._back_t0 = snap.t
                 self._replan_after_backoff = True
-                self._set(State.BACK_OFF, 'object slipped off the plough: backing off to replan')
+                self._set(State.BACK_OFF, 'object slipped out of the claws: backing off to replan')
                 return 0.0, 0.0
         return v, w
 
+    def shift_bay(self, dx: float, dy: float) -> None:
+        """The bay is really (dx, dy) from where it was believed to be (lidar wall check).
+
+        Move only what was derived from the bay: the end of the current leg (along its own
+        line, so the robot just pushes a bit further or less) and all later legs.
+        """
+        if self.state not in (State.PUSH, State.TURN) or not self.legs:
+            return
+        for i in range(self.leg_i, len(self.legs)):
+            leg = self.legs[i]
+            if i == self.leg_i and self.state == State.PUSH:
+                k = dot((dx, dy), leg.u)
+                leg.obj_end = (leg.obj_end[0] + leg.u[0] * k, leg.obj_end[1] + leg.u[1] * k)
+                leg.push_end = (leg.push_end[0] + leg.u[0] * k, leg.push_end[1] + leg.u[1] * k)
+            else:
+                for name in ('obj_start', 'obj_end', 'prepush', 'push_end'):
+                    px, py = getattr(leg, name)
+                    setattr(leg, name, (px + dx, py + dy))
+
+    def _turn_lead(self) -> float:
+        """How early to start the arc turn with the large sphere, so the arc ends on the next
+        leg's line instead of overshooting past it (a fillet: R * tan(turn / 2))."""
+        if self.target != 'large_sphere' or self.leg_i + 1 >= len(self.legs):
+            return 0.0
+        # The robot drives the same lines as the sphere, `seated` behind it, so its arc must
+        # start R*tan(turn/2) before the corner; `remaining` is measured to push_end, which is
+        # already `seated` before the corner. Negative = keep going a little past push_end.
+        u1, u2 = self.legs[self.leg_i].u, self.legs[self.leg_i + 1].u
+        turn = abs(math.atan2(cross(u1, u2), dot(u1, u2)))
+        fillet = self.p.carry_arc_radius * math.tan(turn / 2.0)
+        return max(-0.4, min(fillet - OBJECTS[self.target].seated, 0.8))
+
+    def _carry_on(self) -> bool:
+        """Keep hold of the object and turn onto the next leg instead of letting go."""
+        return bool(self.p.carry_through) and self.leg_i + 1 < len(self.legs)
+
+    def _turn(self, snap):
+        """Turn onto the next leg while still holding the object, then push along it."""
+        leg = self.legs[self.leg_i]
+        seated = OBJECTS[self.target].seated
+        if self.target == 'large_sphere':
+            # Drive a gentle arc onto the next leg's line (started early, see _turn_lead), then
+            # push along that same line: follow_line removes any small sideways error, so the
+            # sphere and robot enter the bay square to the opening.
+            v = self.p.carry_arc_speed
+            w, done = rotate_to(snap.pose[2], leg.heading, w_max=v / self.p.carry_arc_radius,
+                                tol=0.05)
+            if not done:
+                return v, w
+            self._push_start_t = snap.t
+            self._push_progress = self.p.standoff
+            self._set(State.PUSH, f'leg {self.leg_i + 1}: pushing (still holding the {self.target})')
+            return v, 0.0
+        # Small objects are gripped: turn on the spot to face the slot.
+        heading = math.atan2(leg.obj_end[1] - snap.pose[1], leg.obj_end[0] - snap.pose[0])
+        w, done = rotate_to(snap.pose[2], heading, w_max=self.p.carry_turn_speed)
+        if not done:
+            return 0.0, w
+        # The object turned with the robot: it is now just in front of the pusher plate.
+        held = (snap.pose[0] + seated * math.cos(snap.pose[2]),
+                snap.pose[1] + seated * math.sin(snap.pose[2]))
+        self.legs[self.leg_i] = self._make_leg(held, leg.obj_end)
+        self._push_start_t = snap.t
+        self._push_progress = self.p.standoff
+        self._set(State.PUSH, f'leg {self.leg_i + 1}: pushing (still holding the {self.target})')
+        return self._carry_speed(), 0.0
+
+    def _carry_speed(self) -> float:
+        """Forward speed through the turn: the large sphere is kept rolling, small objects
+        are gripped and turned on the spot."""
+        return self.p.carry_arc_speed if self.target == 'large_sphere' else 0.0
+
     def _back_off(self, snap):
-        if (dist(snap.pose[:2], self._back_start) < self.p.back_off
-                and self._clear_behind(snap)):
+        if snap.t - self._back_t0 < self.p.release_time:
+            return 0.0, 0.0                    # claws opening: let go before reversing
+        final = not self._replan_after_backoff and self.leg_i + 1 >= len(self.legs)
+        # Reverse straight back along the push line (the way the robot came, so it is clear).
+        # Only the rear sector stops it: inside the bay the walls are close beside the robot.
+        limit = self.p.back_off_final if final else self.p.back_off
+        clear = snap.rear_min > self.p.rear_stop if final else self._clear_behind(snap)
+        if dist(snap.pose[:2], self._back_start) < limit and clear:
             return -0.1, 0.0
         if self._replan_after_backoff:
             self._set(State.PLAN, 'replanning')

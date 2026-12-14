@@ -15,16 +15,16 @@
   direction: ROS_TO_GZ
 
 # Wheel odometry (from wheel rotation, as a real robot's encoders would give).
-- ros_topic_name: "/odom"
-  gz_topic_name: "/odom"
+- ros_topic_name: "/wheel_odom"
+  gz_topic_name: "/wheel_odom"
   ros_type_name: "nav_msgs/msg/Odometry"
   gz_type_name: "gz.msgs.Odometry"
   direction: GZ_TO_ROS
 
-- ros_topic_name: "/tf"
-  gz_topic_name: "/tf"
-  ros_type_name: "tf2_msgs/msg/TFMessage"
-  gz_type_name: "gz.msgs.Pose_V"
+- ros_topic_name: "/imu"
+  gz_topic_name: "/imu"
+  ros_type_name: "sensor_msgs/msg/Imu"
+  gz_type_name: "gz.msgs.IMU"
   direction: GZ_TO_ROS
 
 - ros_topic_name: "/joint_states"
@@ -50,3 +50,28 @@
   ros_type_name: "sensor_msgs/msg/CameraInfo"
   gz_type_name: "gz.msgs.CameraInfo"
   direction: GZ_TO_ROS
+
+# Claw position commands (rad, 0 = folded, positive = open), sent by gripper_controller.
+- ros_topic_name: "/claw_left/cmd_pos"
+  gz_topic_name: "/claw_left/cmd_pos"
+  ros_type_name: "std_msgs/msg/Float64"
+  gz_type_name: "gz.msgs.Double"
+  direction: ROS_TO_GZ
+
+- ros_topic_name: "/claw_right/cmd_pos"
+  gz_topic_name: "/claw_right/cmd_pos"
+  ros_type_name: "std_msgs/msg/Float64"
+  gz_type_name: "gz.msgs.Double"
+  direction: ROS_TO_GZ
+
+- ros_topic_name: "/finger_left/cmd_pos"
+  gz_topic_name: "/finger_left/cmd_pos"
+  ros_type_name: "std_msgs/msg/Float64"
+  gz_type_name: "gz.msgs.Double"
+  direction: ROS_TO_GZ
+
+- ros_topic_name: "/finger_right/cmd_pos"
+  gz_topic_name: "/finger_right/cmd_pos"
+  ros_type_name: "std_msgs/msg/Float64"
+  gz_type_name: "gz.msgs.Double"
+  direction: ROS_TO_GZ

@@ -4,11 +4,14 @@ Subscribes:
     odom               (nav_msgs/Odometry)                   wheel odometry pose
     world_model        (pde4430_interfaces/DetectionArray)   remembered objects and bay (odom)
     scan_summary       (pde4430_interfaces/ScanSummary)      lidar front distance (obstacle stop)
+    scan               (sensor_msgs/LaserScan)               raw lidar: bay side-wall check while
+                                                             pushing along the front of the bay
     autonomy/enable    (std_msgs/Bool)                       start / stop autonomous mode
     autonomy/target    (std_msgs/String)                     large_sphere | small_sphere | cylinder
 Publishes:
     cmd_vel_auto       (geometry_msgs/Twist)    to cmd_vel_safety (teleop always overrides)
     autonomy/status    (std_msgs/String)        "STATE | target | message"
+    gripper/command    (std_msgs/String)        claw mode while autonomy runs: fold|open|grip|guide
     autonomy/plan      (visualization_msgs/MarkerArray)  route and push legs for RViz
 
 Autonomy switches itself off when the state machine finishes (DONE, BLOCKED or
@@ -27,10 +30,13 @@ from types import SimpleNamespace
 import rclpy
 from geometry_msgs.msg import Point, Twist
 from nav_msgs.msg import Odometry
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import LaserScan
 from rclpy.node import Node
 from std_msgs.msg import Bool, ColorRGBA, String
 from visualization_msgs.msg import Marker, MarkerArray
 
+from pde4430_autonomy.core.bay_align import lateral_offset, scan_to_points
 from pde4430_autonomy.core.geometry import yaw_from_quaternion
 from pde4430_autonomy.core.push_fsm import OBJECTS, Params, PushStateMachine, Snapshot, State
 from pde4430_autonomy.core.world_model import Bay
@@ -55,6 +61,9 @@ class PushControllerNode(Node):
         self.declare_parameter('lookouts', [c for pt in defaults.lookouts for c in pt])
         self.declare_parameter('rate', 20.0)
         self.declare_parameter('scan_timeout', 1.0)
+        self.declare_parameter('bay_align_gain', 0.3)      # fraction of the wall error applied per scan
+        self.declare_parameter('bay_align_max', 0.6)       # m; bigger wall errors are ignored
+        self.declare_parameter('lidar_x', -0.10)           # lidar position in base_footprint (m)
 
         self.fsm = PushStateMachine(self._fsm_params())
         self.enabled = False
@@ -72,9 +81,13 @@ class PushControllerNode(Node):
         self.pub_cmd = self.create_publisher(Twist, 'cmd_vel_auto', 10)
         self.pub_status = self.create_publisher(String, 'autonomy/status', 10)
         self.pub_plan = self.create_publisher(MarkerArray, 'autonomy/plan', 10)
+        self.pub_gripper = self.create_publisher(String, 'gripper/command', 10)
+        self._last_gripper = None
         self.create_subscription(Odometry, 'odom', self._on_odom, 20)
         self.create_subscription(DetectionArray, 'world_model', self._on_world, 10)
         self.create_subscription(ScanSummary, 'scan_summary', self._on_scan, 10)
+        self.create_subscription(LaserScan, 'scan', self._on_raw_scan, qos_profile_sensor_data)
+        self.bay_shift = (0.0, 0.0)     # lidar correction of the bay position for this run
         self.create_subscription(Bool, 'autonomy/enable', self._on_enable, 10)
         self.create_subscription(String, 'autonomy/target', self._on_target, 10)
         self.create_timer(1.0 / self.get_parameter('rate').value, self._tick)
@@ -102,6 +115,33 @@ class PushControllerNode(Node):
                 objects[d.label] = SimpleNamespace(x=d.x, y=d.y, last_seen=to_sec(d.last_seen))
         self.objects, self.bay = objects, bay
 
+    def _bay(self):
+        """World-model bay plus this run's lidar correction."""
+        if self.bay is None:
+            return None
+        b = self.bay
+        return Bay(b.cx + self.bay_shift[0], b.cy + self.bay_shift[1], b.nx, b.ny, b.last_seen)
+
+    def _on_raw_scan(self, msg: LaserScan):
+        """While pushing along the front of the bay, check its side wall with the lidar."""
+        f = self.fsm
+        if not (self.enabled and self.pose is not None and self.bay is not None
+                and f.state == State.PUSH and f.leg_i + 1 < len(f.legs)):
+            return
+        bay = self._bay()
+        pts = scan_to_points(self.pose, msg.ranges, msg.angle_min, msg.angle_increment,
+                             lidar_x=self.get_parameter('lidar_x').value)
+        err = lateral_offset(pts, bay, robot=self.pose[:2])
+        if err is None or abs(err) > self.get_parameter('bay_align_max').value:
+            return
+        k = err * self.get_parameter('bay_align_gain').value
+        dx, dy = bay.axis[0] * k, bay.axis[1] * k
+        self.bay_shift = (self.bay_shift[0] + dx, self.bay_shift[1] + dy)
+        f.shift_bay(dx, dy)
+        if abs(err) > 0.05:
+            self.get_logger().info(f'bay side wall {err:+.2f} m from expected: correcting the plan',
+                                   throttle_duration_sec=1.0)
+
     def _on_scan(self, msg: ScanSummary):
         self.front_min = msg.front_min
         self.left_min, self.right_min = msg.left_min, msg.right_min
@@ -115,7 +155,9 @@ class PushControllerNode(Node):
                 self.get_logger().warn('no odometry yet: cannot enable autonomy')
                 return
             self.fsm.p = self._fsm_params()
+            self.bay_shift = (0.0, 0.0)
             self.fsm.start(self.target)
+            self._last_gripper = None      # re-send the claw mode on start
             self.get_logger().info(f'autonomy ON, target {self.target}')
         elif not msg.data and self.enabled:
             self.fsm.stop()
@@ -141,11 +183,14 @@ class PushControllerNode(Node):
             front = self.front_min
             if self.scan_time is None or self._now() - self.scan_time > self.get_parameter('scan_timeout').value:
                 front = 0.0   # no lidar: refuse to drive blind (APPROACH will report BLOCKED)
-            snap = Snapshot(t=self._now(), pose=self.pose, objects=self.objects, bay=self.bay,
+            snap = Snapshot(t=self._now(), pose=self.pose, objects=self.objects, bay=self._bay(),
                             front_min=front, left_min=self.left_min, right_min=self.right_min,
                             rear_min=self.rear_min, nearest_range=self.nearest[0],
                             nearest_angle=self.nearest[1] if math.isfinite(self.nearest[1]) else 0.0)
             v, w = self.fsm.step(snap)
+            if self.fsm.gripper != self._last_gripper:
+                self.pub_gripper.publish(String(data=self.fsm.gripper))
+                self._last_gripper = self.fsm.gripper
             cmd = Twist()
             cmd.linear.x, cmd.angular.z = float(v), float(w)
             self.pub_cmd.publish(cmd)

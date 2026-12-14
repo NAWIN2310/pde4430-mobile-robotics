@@ -28,6 +28,8 @@ setup(
             'cmd_vel_safety = pde4430_tools.cmd_vel_safety:main',
             'scan_monitor = pde4430_tools.scan_monitor:main',
             'strip_detector = pde4430_tools.strip_detector:main',
+            'gripper_controller = pde4430_tools.gripper_controller:main',
+            'odom_fusion = pde4430_tools.odom_fusion:main',
         ],
     },
 )

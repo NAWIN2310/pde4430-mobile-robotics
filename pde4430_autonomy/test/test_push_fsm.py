@@ -1,11 +1,13 @@
 """End-to-end logic tests of the push state machine in the kinematic simulator."""
 
 import math
+from types import SimpleNamespace
 import random
 
 import pytest
 
 from kinematic_sim import KinematicSim, in_bay, overlapping, world_params
+from pde4430_autonomy.core.geometry import dist
 from pde4430_autonomy.core.push_fsm import PushStateMachine, State
 
 # Default object positions in the assessment_bay world (README of the world package).
@@ -223,3 +225,127 @@ def test_real_world_default_layout_all_three():
     assert all(in_bay(label, sim.objects[label]) for label in DEFAULT), sim.objects
     assert sim.pillar_hits == 0
     assert not overlapping(sim.objects)
+
+
+# ---------------------------------------------------------------- claw gripper sequence
+
+def _claw_trace(label, objects):
+    """Run a delivery and record (state, gripper mode, distance backed, time) every step."""
+    sim = KinematicSim(objects, see_everything=True)
+    fsm = PushStateMachine(world_params())
+    fsm.start(label)
+    trace = []
+    while sim.t < 600:
+        sim.sense()
+        v, w = fsm.step(sim.snapshot())
+        trace.append((fsm.state, fsm.gripper, v))
+        sim.move(v, w)
+        sim.t += 0.05
+        if not fsm.active:
+            break
+    return fsm, trace
+
+
+@pytest.mark.parametrize('label,hold', [('small_sphere', 'grip'), ('cylinder', 'grip'),
+                                        ('large_sphere', 'cage')])
+def test_claw_sequence(label, hold):
+    fsm, trace = _claw_trace(label, {label: DEFAULT[label]})
+    assert fsm.state == State.DONE, fsm.message
+    modes_in = lambda st: {g for s, g, _ in trace if s == st}  # noqa: E731
+    # Approach: folded all the way. Align: turn with claws folded, then stop and open.
+    assert modes_in(State.APPROACH) == {'fold'}
+    align = [(g, v) for s, g, v in trace if s == State.ALIGN]
+    assert align[0][0] == 'fold' and align[-1][0] == 'open'
+    assert all(v == 0.0 for g, v in align if g == 'open')     # opens only while standing still
+    # Open, then hold once it reaches the plate (the large sphere may be hugged ('guide')
+    # for a moment until there is room to unfold the fingertips into the cage).
+    allowed = {'open', hold} | ({'guide'} if hold == 'cage' else set())
+    assert {'open', hold} <= modes_in(State.PUSH) <= allowed
+    push = [g for s, g, _ in trace if s == State.PUSH]
+    assert push[0] == 'open' and push[-1] == hold
+    # Back-off: let go and stand still first, reverse, fold only at the end. Small objects
+    # are released with a narrow opening (fits between the bay walls).
+    let_go = 'unhook' if label == 'large_sphere' else 'release'
+    back = [(g, v) for s, g, v in trace if s == State.BACK_OFF]
+    assert back[0] == (let_go, 0.0)
+    first_reverse = next(i for i, (_, v) in enumerate(back) if v < 0)
+    assert all(g == let_go for g, _ in back[:first_reverse])
+    assert back[-1][0] == 'fold'
+    assert trace[-1][1] == 'fold'
+
+
+def test_claws_open_early_only_near_prepush():
+    fsm = PushStateMachine(world_params())
+    fsm.p.open_early = 1.0               # optional behaviour (off by default)
+    fsm.start('small_sphere')
+    sim = KinematicSim({'small_sphere': DEFAULT['small_sphere']}, see_everything=True)
+    while fsm.state != State.APPROACH and sim.t < 60:
+        sim.sense(); v, w = fsm.step(sim.snapshot()); sim.move(v, w); sim.t += 0.05
+    snap = sim.snapshot()
+    pre = fsm.legs[fsm.leg_i].prepush
+    snap.pose = (pre[0] - 3.0, pre[1], 0.0)            # far away: folded
+    assert not fsm._opening_early(snap)
+    snap.pose = (pre[0] - 0.5, pre[1], 0.0)            # close: open...
+    snap.left_min = snap.right_min = 2.0
+    assert fsm._opening_early(snap)
+    snap.left_min = 0.2                                # ...but not with a pillar alongside
+    assert not fsm._opening_early(snap)
+
+
+def test_claws_do_not_start_opening_next_to_the_object():
+    fsm = PushStateMachine(world_params())
+    fsm.start('small_sphere')
+    sim = KinematicSim({'small_sphere': DEFAULT['small_sphere']}, see_everything=True)
+    while fsm.state != State.APPROACH and sim.t < 60:
+        sim.sense(); v, w = fsm.step(sim.snapshot()); sim.move(v, w); sim.t += 0.05
+    snap = sim.snapshot()
+    snap.left_min = snap.right_min = 2.0
+    obj = fsm.object_estimate(snap)
+    pre = fsm.legs[fsm.leg_i].prepush
+    snap.pose = (pre[0], pre[1], 0.0)
+    fsm.gripper = 'fold'
+    # Put the robot 0.4 m from the ball, still near the pre-push pose: must stay folded.
+    fsm.p.open_early = 5.0               # "near the pre-push pose" for sure
+    snap.pose = (obj[0] - 0.4, obj[1], 0.0)
+    assert dist(snap.pose[:2], pre) <= fsm.p.open_early
+    assert not fsm._opening_early(snap)
+    fsm.gripper = 'open'                 # already open: stays open
+    assert fsm._opening_early(snap)
+
+
+@pytest.mark.parametrize('label', ['small_sphere', 'cylinder'])
+def test_small_objects_are_carried_through_both_legs(label):
+    """Grab once, turn while holding at the stage point, push in: no second approach."""
+    fsm, trace = _claw_trace(label, {label: DEFAULT[label]})
+    assert fsm.state == State.DONE, fsm.message
+    states = [s for s, _, _ in trace]
+    if len(fsm.legs) == 2:
+        assert State.TURN in states
+        assert all(g == 'grip' for s, g, _ in trace if s == State.TURN)
+        assert states.count(State.ALIGN) and states[states.index(State.TURN):].count(State.APPROACH) == 0
+    assert sum(1 for a, b in zip(states, states[1:]) if a != State.BACK_OFF and b == State.BACK_OFF) == 1
+
+
+def test_large_sphere_carried_through_on_an_arc():
+    """The large sphere is hugged (guide) through the turn, which is driven forward on an arc."""
+    fsm, trace = _claw_trace('large_sphere', {'large_sphere': DEFAULT['large_sphere']})
+    assert fsm.state == State.DONE, fsm.message
+    turn = [(g, v) for s, g, v in trace if s == State.TURN]
+    if len(fsm.legs) == 2:
+        assert turn and all(g == 'cage' for g, _ in turn)   # fingertips round it all the way
+        assert all(v > 0 for _, v in turn[1:-1])     # moving forward while turning
+
+
+def test_cage_waits_for_room_to_unfold_the_fingertips():
+    fsm = PushStateMachine(world_params())
+    fsm.target = 'large_sphere'
+    snap = SimpleNamespace(left_min=0.3, right_min=2.0)
+    fsm.gripper = 'guide'
+    assert fsm._hold_large(snap) == 'guide'      # a pillar 0.3 m to the side: not yet
+    snap.left_min = 1.0
+    assert fsm._hold_large(snap) == 'cage'
+    snap.left_min = 0.3
+    fsm.gripper = 'cage'
+    assert fsm._hold_large(snap) == 'cage'       # already round the sphere: keep holding
+    fsm.p.cage = 0
+    assert fsm._hold_large(snap) == 'guide'      # fingertips switched off

@@ -1,24 +1,32 @@
 <?xml version="1.0"?>
 <!--
-  pusher_bot: differential-drive robot with a V-shaped plough for the PDE4430 loading-bay task.
+  pusher_bot: differential-drive robot with a pusher plate and two crab claws for the PDE4430
+  loading-bay task.
 
   Frames (x forward, y left, z up):
     base_footprint  on the ground, between the drive wheels (root, odometry child frame)
     base_link       at wheel-axle height
-    plough          fixed V-plough at the front
+    pusher          fixed, narrow, tall pusher plate at the front
+    left_claw / right_claw  claws on vertical hinges (revolute, position-controlled)
+    left_finger / right_finger  fingertips hinged at the claw tips (revolute, position-
+                    controlled); folded back along the claws until they are needed
     lidar_link      2D lidar on a short mast, 0.43 m above ground (below the 0.5 m bay walls)
     camera_link     camera on a rear pole, 0.58 m above ground, pitched 0.5 rad down
     camera_optical_frame  ROS optical convention (z forward, x right, y down)
 
-  Footprint at spawn (base_footprint frame): x -0.170 .. +0.324, y -0.234 .. +0.234
-  => 0.494 m x 0.467 m, inside the 0.5 m x 0.5 m start pad.
+  Footprint at spawn (claws folded, base_footprint frame): x -0.170 .. +0.315,
+  y -0.215 .. +0.215  =>  0.485 m x 0.43 m, inside the 0.5 m x 0.5 m start pad.
+  The claws swing outwards only after spawning.
 
-  Plough design:
-    * V opening (93 degrees) centres round objects so they cannot roll off sideways.
-    * Bottom edge 0.01 m above the floor so the 0.1 m small sphere cannot slip underneath.
-    * Top edge 0.16 m: low enough that the push on the 0.4 m cylinder acts well below its
-      centre of mass (no tipping), high enough to push the 0.3 m-radius sphere below its equator.
-    * Low friction faces so objects slide into the centre of the V.
+  Gripper design ("crab claws"):
+    * Pusher plate 0.12 m wide, 0.01 .. 0.40 m high: reaches above the large sphere's equator
+      (no lifting), and small objects / the cylinder well below the cylinder's centre of mass.
+    * Two 0.25 m claws on vertical hinges, position-controlled with a torque limit:
+        fold  (0.00 rad)  compact V for driving around
+        open  (1.60 rad)  0.75 m wide mouth to take any object
+        grip  (0.10 rad)  closes past a 0.1 m object's centre, holding it against the plate
+        guide (1.33 rad)  runs along the large sphere's sides (2 cm play) so it cannot roll off
+    * Objects are only ever moved by contact; nothing is attached.
 -->
 <robot name="pusher_bot" xmlns:xacro="http://www.ros.org/wiki/xacro">
 
@@ -39,12 +47,31 @@
 
   <xacro:property name="caster_r" value="0.02"/>
 
-  <!-- Plough: back plate + two arms from (0.15, +/-0.05) to (0.32, +/-0.23) -->
-  <xacro:property name="plough_h" value="0.15"/>      <!-- 0.01 .. 0.16 m above ground -->
-  <xacro:property name="plough_cz" value="0.035"/>    <!-- centre z in base_link -->
-  <xacro:property name="plough_t" value="0.01"/>      <!-- plate thickness -->
-  <xacro:property name="arm_len" value="0.2476"/>     <!-- hypot(0.17, 0.18) -->
-  <xacro:property name="arm_yaw" value="0.8137"/>     <!-- atan2(0.18, 0.17) -->
+  <!-- Pusher plate: 0.01 .. 0.40 m above ground -->
+  <!-- Plate, claws and fingertips reach 0.40 m, well above the large sphere's equator (0.30 m).
+       The sphere is light (1 kg) and grippy (mu 0.8): against a wall that only reaches its
+       equator it can roll up and over the edge. Above the equator, the contact pushes it down
+       onto the floor instead. Not higher: the camera looks over the folded claws. -->
+  <xacro:property name="pusher_h" value="0.39"/>
+  <xacro:property name="pusher_cz" value="${0.205 - wheel_r}"/>  <!-- 0.01 .. 0.40 m; centre z in base_link -->
+
+  <!-- Claws (see docs/robot_design.png): hinges at (0.14, +/-0.20), arms 0.25 m long,
+       0.02 .. 0.40 m above ground. Folded yaw -0.83 rad keeps the tips at x = 0.31 so the
+       spawn footprint is 0.484 x 0.43 m. -->
+  <xacro:property name="claw_hx" value="0.14"/>
+  <xacro:property name="claw_hy" value="0.20"/>
+  <xacro:property name="claw_len" value="0.25"/>
+  <xacro:property name="claw_t" value="0.012"/>
+  <xacro:property name="claw_h" value="0.38"/>
+  <xacro:property name="claw_cz" value="${0.21 - wheel_r}"/>   <!-- 0.02 .. 0.40 m above ground -->
+  <xacro:property name="claw_fold_yaw" value="-0.83"/>
+  <xacro:property name="claw_effort" value="3.0"/>
+  <!-- Fingertips: a second hinge at each claw tip. Folded back along the outside of the claw
+       at spawn; curled inwards they wrap round the FRONT of the large sphere (the claws alone
+       only reach its near half, so it could roll away forwards). -->
+  <xacro:property name="finger_len" value="0.25"/>
+  <xacro:property name="finger_off" value="0.013"/>  <!-- beside the claw, on its outer face -->
+  <xacro:property name="finger_effort" value="1.0"/>  <!-- N m: presses the sphere back onto the plate -->    <!-- N m: limits the squeeze (about 12 N at the contact) -->
 
   <!-- ===================== Inertia macros ===================== -->
   <xacro:macro name="box_inertial" params="m x y z *origin">
@@ -140,60 +167,91 @@
   <xacro:wheel side="left" reflect="1"/>
   <xacro:wheel side="right" reflect="-1"/>
 
-  <!-- V-plough -->
-  <link name="plough">
+  <!-- Pusher plate: narrow and tall (0.01 .. 0.40 m) so the large sphere (centre 0.30 m)
+       is pushed at its equator and is not lifted over the robot. -->
+  <link name="pusher">
     <visual>
-      <origin xyz="0.145 0 ${plough_cz}"/>
-      <geometry><box size="${plough_t} 0.10 ${plough_h}"/></geometry>
+      <origin xyz="0.145 0 ${pusher_cz}"/>
+      <geometry><box size="0.01 0.12 ${pusher_h}"/></geometry>
       <material name="plough_grey"/>
     </visual>
     <collision>
-      <origin xyz="0.145 0 ${plough_cz}"/>
-      <geometry><box size="${plough_t} 0.10 ${plough_h}"/></geometry>
+      <origin xyz="0.145 0 ${pusher_cz}"/>
+      <geometry><box size="0.01 0.12 ${pusher_h}"/></geometry>
     </collision>
-    <visual>
-      <origin xyz="0.235 0.14 ${plough_cz}" rpy="0 0 ${arm_yaw}"/>
-      <geometry><box size="${arm_len} ${plough_t} ${plough_h}"/></geometry>
-      <material name="plough_grey"/>
-    </visual>
-    <collision>
-      <origin xyz="0.235 0.14 ${plough_cz}" rpy="0 0 ${arm_yaw}"/>
-      <geometry><box size="${arm_len} ${plough_t} ${plough_h}"/></geometry>
-    </collision>
-    <visual>
-      <origin xyz="0.235 -0.14 ${plough_cz}" rpy="0 0 ${-arm_yaw}"/>
-      <geometry><box size="${arm_len} ${plough_t} ${plough_h}"/></geometry>
-      <material name="plough_grey"/>
-    </visual>
-    <collision>
-      <origin xyz="0.235 -0.14 ${plough_cz}" rpy="0 0 ${-arm_yaw}"/>
-      <geometry><box size="${arm_len} ${plough_t} ${plough_h}"/></geometry>
-    </collision>
-    <!-- Wings: outer 45% of each arm raised to 0.38 m so the large sphere (centre 0.30 m)
-         is pushed at its equator, horizontally, instead of being lifted over the plough.
-         Small objects sit in the apex and never reach the wings. -->
-    <xacro:macro name="wing" params="s">
+    <xacro:box_inertial m="0.2" x="0.01" y="0.12" z="${pusher_h}">
+      <origin xyz="0.145 0 ${pusher_cz}"/>
+    </xacro:box_inertial>
+  </link>
+  <joint name="pusher_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="pusher"/>
+    <origin xyz="0 0 0"/>
+  </joint>
+
+  <!-- Crab claws: one arm per side on a vertical hinge at the front corners.
+       Joint angle 0 = folded inwards (spawn pose, inside the 0.5 m footprint);
+       positive = swung outwards. Both joints use "positive = open". -->
+  <xacro:macro name="claw" params="side reflect">
+    <link name="${side}_claw">
       <visual>
-        <origin xyz="0.2818 ${s*0.1895} 0.145" rpy="0 0 ${s*arm_yaw}"/>
-        <geometry><box size="0.1114 ${plough_t} 0.37"/></geometry>
+        <origin xyz="${claw_len/2} 0 0"/>
+        <geometry><box size="${claw_len} ${claw_t} ${claw_h}"/></geometry>
         <material name="plough_grey"/>
       </visual>
       <collision>
-        <origin xyz="0.2818 ${s*0.1895} 0.145" rpy="0 0 ${s*arm_yaw}"/>
-        <geometry><box size="0.1114 ${plough_t} 0.37"/></geometry>
+        <origin xyz="${claw_len/2} 0 0"/>
+        <geometry><box size="${claw_len} ${claw_t} ${claw_h}"/></geometry>
       </collision>
-    </xacro:macro>
-    <xacro:wing s="1"/>
-    <xacro:wing s="-1"/>
-    <xacro:box_inertial m="0.5" x="0.18" y="0.46" z="${plough_h}">
-      <origin xyz="0.23 0 ${plough_cz}"/>
-    </xacro:box_inertial>
-  </link>
-  <joint name="plough_joint" type="fixed">
-    <parent link="base_link"/>
-    <child link="plough"/>
-    <origin xyz="0 0 0"/>
-  </joint>
+      <visual>
+        <geometry><cylinder radius="0.015" length="${claw_h}"/></geometry>
+        <material name="black"/>
+      </visual>
+      <xacro:box_inertial m="0.15" x="${claw_len}" y="${claw_t}" z="${claw_h}">
+        <origin xyz="${claw_len/2} 0 0"/>
+      </xacro:box_inertial>
+    </link>
+    <joint name="${side}_claw_joint" type="revolute">
+      <parent link="base_link"/>
+      <child link="${side}_claw"/>
+      <origin xyz="${claw_hx} ${reflect*claw_hy} ${claw_cz}" rpy="0 0 ${reflect*claw_fold_yaw}"/>
+      <axis xyz="0 0 ${reflect}"/>
+      <limit lower="0" upper="1.75" effort="${claw_effort}" velocity="2.0"/>
+      <dynamics damping="0.3" friction="0.0"/>
+    </joint>
+
+    <!-- Fingertip. Angle 0 = folded back along the outside of the claw (spawn pose, so the
+         robot still fits the start pad); 3.05 = straight on from the claw; more = curled
+         inwards round the object. -->
+    <link name="${side}_finger">
+      <visual>
+        <origin xyz="${finger_len/2} 0 0"/>
+        <geometry><box size="${finger_len} ${claw_t} ${claw_h}"/></geometry>
+        <material name="plough_grey"/>
+      </visual>
+      <collision>
+        <origin xyz="${finger_len/2} 0 0"/>
+        <geometry><box size="${finger_len} ${claw_t} ${claw_h}"/></geometry>
+      </collision>
+      <visual>
+        <geometry><cylinder radius="0.006" length="${claw_h}"/></geometry>
+        <material name="black"/>
+      </visual>
+      <xacro:box_inertial m="0.08" x="${finger_len}" y="${claw_t}" z="${claw_h}">
+        <origin xyz="${finger_len/2} 0 0"/>
+      </xacro:box_inertial>
+    </link>
+    <joint name="${side}_finger_joint" type="revolute">
+      <parent link="${side}_claw"/>
+      <child link="${side}_finger"/>
+      <origin xyz="${claw_len} ${reflect*finger_off} 0" rpy="0 0 ${reflect*3.05}"/>
+      <axis xyz="0 0 ${-reflect}"/>
+      <limit lower="0" upper="4.45" effort="${finger_effort}" velocity="3.0"/>
+      <dynamics damping="0.1" friction="0.0"/>
+    </joint>
+  </xacro:macro>
+  <xacro:claw side="left" reflect="1"/>
+  <xacro:claw side="right" reflect="-1"/>
 
   <!-- Lidar mast (0.14 .. 0.41 m above ground) and lidar -->
   <link name="lidar_mast">
@@ -266,7 +324,7 @@
   <joint name="camera_joint" type="fixed">
     <parent link="base_link"/>
     <child link="camera_link"/>
-    <!-- 0.58 m above ground, pitched 0.5 rad (29 deg) down to see the floor ahead of the plough -->
+    <!-- 0.58 m above ground, pitched 0.5 rad (29 deg) down to see the floor ahead of the claws -->
     <origin xyz="-0.135 0 ${0.58 - wheel_r}" rpy="0 0.5 0"/>
   </joint>
 
@@ -279,8 +337,8 @@
 
   <!-- ===================== Gazebo (Harmonic) ===================== -->
 
-  <!-- Keep the plough as its own link so its friction setting applies -->
-  <gazebo reference="plough_joint">
+  <!-- Keep the pusher as its own link so its friction setting applies -->
+  <gazebo reference="pusher_joint">
     <preserveFixedJoint>true</preserveFixedJoint>
   </gazebo>
 
@@ -288,8 +346,12 @@
   <gazebo reference="right_wheel"><mu1>1.0</mu1><mu2>1.0</mu2></gazebo>
   <!-- Chassis collisions include the casters: frictionless so they slide -->
   <gazebo reference="base_link"><mu1>0.0</mu1><mu2>0.0</mu2></gazebo>
-  <!-- Low friction lets objects slide into the centre of the V -->
-  <gazebo reference="plough"><mu1>0.2</mu1><mu2>0.2</mu2></gazebo>
+  <!-- Pusher: low friction so objects slide to the middle. Claws: grippy, to hold small objects. -->
+  <gazebo reference="pusher"><mu1>0.3</mu1><mu2>0.3</mu2></gazebo>
+  <gazebo reference="left_claw"><mu1>0.8</mu1><mu2>0.8</mu2></gazebo>
+  <gazebo reference="right_claw"><mu1>0.8</mu1><mu2>0.8</mu2></gazebo>
+  <gazebo reference="left_finger"><mu1>0.8</mu1><mu2>0.8</mu2></gazebo>
+  <gazebo reference="right_finger"><mu1>0.8</mu1><mu2>0.8</mu2></gazebo>
 
   <gazebo>
     <plugin filename="gz-sim-diff-drive-system" name="gz::sim::systems::DiffDrive">
@@ -298,15 +360,77 @@
       <wheel_separation>${2*wheel_y}</wheel_separation>
       <wheel_radius>${wheel_r}</wheel_radius>
       <topic>/cmd_vel</topic>
-      <odom_topic>/odom</odom_topic>
-      <tf_topic>/tf</tf_topic>
+      <!-- Raw wheel odometry; odom_fusion corrects its heading with the IMU gyro and
+           publishes /odom and the odom->base_footprint TF. -->
+      <odom_topic>/wheel_odom</odom_topic>
+      <tf_topic>/wheel_tf</tf_topic>
       <frame_id>odom</frame_id>
       <child_frame_id>base_footprint</child_frame_id>
       <odom_publish_frequency>30</odom_publish_frequency>
     </plugin>
+    <!-- Runs the IMU sensor below (the world only loads the Sensors system). -->
+    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
     <plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher">
       <topic>/joint_states</topic>
     </plugin>
+    <!-- Claw joints: PID position control. cmd_max caps the torque, so a closed claw
+         squeezes gently instead of crushing (objects are moved by contact only). -->
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>left_claw_joint</joint_name>
+      <topic>/claw_left/cmd_pos</topic>
+      <p_gain>15</p_gain>
+      <i_gain>0.5</i_gain>
+      <d_gain>0.8</d_gain>
+      <i_max>1</i_max>
+      <i_min>-1</i_min>
+      <cmd_max>${claw_effort}</cmd_max>
+      <cmd_min>-${claw_effort}</cmd_min>
+    </plugin>
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>right_claw_joint</joint_name>
+      <topic>/claw_right/cmd_pos</topic>
+      <p_gain>15</p_gain>
+      <i_gain>0.5</i_gain>
+      <d_gain>0.8</d_gain>
+      <i_max>1</i_max>
+      <i_min>-1</i_min>
+      <cmd_max>${claw_effort}</cmd_max>
+      <cmd_min>-${claw_effort}</cmd_min>
+    </plugin>
+    <!-- Fingertips: weaker (1 N m), so a curled finger rests on the sphere and presses it
+         back onto the plate rather than squeezing hard. -->
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>left_finger_joint</joint_name>
+      <topic>/finger_left/cmd_pos</topic>
+      <p_gain>6</p_gain>
+      <i_gain>0.2</i_gain>
+      <d_gain>0.3</d_gain>
+      <i_max>0.5</i_max>
+      <i_min>-0.5</i_min>
+      <cmd_max>${finger_effort}</cmd_max>
+      <cmd_min>-${finger_effort}</cmd_min>
+    </plugin>
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>right_finger_joint</joint_name>
+      <topic>/finger_right/cmd_pos</topic>
+      <p_gain>6</p_gain>
+      <i_gain>0.2</i_gain>
+      <d_gain>0.3</d_gain>
+      <i_max>0.5</i_max>
+      <i_min>-0.5</i_min>
+      <cmd_max>${finger_effort}</cmd_max>
+      <cmd_min>-${finger_effort}</cmd_min>
+    </plugin>
+  </gazebo>
+
+  <!-- IMU on the chassis: the gyro gives the heading without wheel slip. -->
+  <gazebo reference="base_link">
+    <sensor name="imu" type="imu">
+      <always_on>true</always_on>
+      <update_rate>100</update_rate>
+      <topic>/imu</topic>
+      <gz_frame_id>base_link</gz_frame_id>
+    </sensor>
   </gazebo>
 
   <gazebo reference="lidar_link">

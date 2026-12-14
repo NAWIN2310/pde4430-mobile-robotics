@@ -17,6 +17,23 @@ push_controller:
     obstacle_stop: 0.55     # m lidar front distance that triggers avoidance (plough tips 0.42 m ahead of lidar)
     push_front_stop: 0.15   # m lidar front distance that stops PUSH
     back_off: 0.4           # m reversed after each push leg
+    release_time: 1.5       # s standing still while the claws open, before reversing
+    fold_clear: 0.35        # m reversed before folding the claws (tips must clear the object)
+    open_early: 0.0         # m before the pre-push pose where the claws may open (0 = only after
+                            # stopping and facing the object, the safest)
+    cage: 1                 # 1 = curl the fingertips round the large sphere while pushing it
+    cage_side_clear: 0.45   # m; only unfold the fingertips with this much room on both sides
+    fold_clear_cage: 0.85   # m reversed after unhooking before folding (clear of the bay first)
+    carry_through: 1        # 1 = keep hold of the object and turn onto the next leg (no re-grab)
+    carry_turn_speed: 0.30  # rad/s turning on the spot with a small object gripped
+    carry_arc_speed: 0.12   # m/s forward while turning with the large sphere hugged (= push_speed:
+                            # slowing down lets the rolling ball run ahead of the plate)...
+    carry_arc_radius: 0.6   # m   ...on this radius, so it stays pressed on the plate
+    back_off_final: 0.9     # m reversed after the last push, out through the opening
+    open_time: 1.6          # s standing still while the claws open, before driving in
+    target_clear: 0.50      # m kept from the target's edge while driving around it
+    open_side_clear: 0.30   # m; open early only if both lidar sides are at least this clear
+    open_clear: 0.60        # m; ...and the object is at least this far away (claws would bat it)
     search_speed: 0.4       # rad/s
     search_turns: 1.0       # full turns at each search spot
     # Lookout points in the odom frame (start pose = origin, x forward, y left), flattened
