@@ -53,5 +53,5 @@ gripper_controller:
     fingers:                 # fingertip targets (rad): 0 folded back, 3.05 straight, more = curled
       stow: 0.0
       straight: 3.05
-      curl: 4.25             # beyond touching (3.75); the 1 N m limit makes it rest on the ball
+      curl: 3.68             # ~1 cm short of touching the ball (3.75): a barrier, never a squeeze
     max_finger_rate: 2.5     # rad/s fingertip swing speed

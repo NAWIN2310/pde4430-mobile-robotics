@@ -23,8 +23,10 @@ MODES = {
 FINGERS = {
     'stow': 0.0,       # folded back along the claw (spawn pose, inside the start pad)
     'straight': 3.05,  # straight on from the claw: clear of the sphere, 0.46 m from the centre line
-    'curl': 4.25,      # past the point of touching the sphere (3.75), so with the 1 N m torque
-                       # limit the fingertip rests on it ~6 cm in front of its widest point
+    'curl': 3.68,      # just SHORT of touching the sphere (3.75): about 1 cm in front of it,
+                       # ~6 cm in front of its widest point. A barrier, not a clamp: curling
+                       # past contact squeezed the light (1 kg) sphere and it squirted out
+                       # sideways in Gazebo.
 }
 MODE_FINGER = {'cage': 'curl', 'unhook': 'straight'}
 
