@@ -189,9 +189,6 @@ flowchart LR
 `cmd_vel_safety` is the only node that publishes `/cmd_vel`. Teleop and autonomy both
 go through it, and a non-zero teleop command always wins.
 
-<!-- Add the RQT graph from the running system: ros2 run rqt_graph rqt_graph -> save as docs/rqt_graph.png -->
-![RQT graph](docs/rqt_graph.png)
-
 ### Nodes
 
 | Node | Package | Subscribes | Publishes | Role |
