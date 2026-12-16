@@ -8,7 +8,7 @@ It can be driven by keyboard teleoperation with live sensor feedback, or switche
 autonomous mode. In autonomous mode it finds the objects and the bay with its camera,
 remembers them in the odometry frame, plans straight pushes and delivers a chosen object.
 
-**Video:** _add your link here_
+**Video:** [Demonstration and overview (YouTube, 5 min)](https://youtu.be/-LkiOcDVZE4)
 
 ---
 
