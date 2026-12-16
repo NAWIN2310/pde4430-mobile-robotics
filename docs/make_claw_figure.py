@@ -1,4 +1,4 @@
-"""Top view of the claws in each mode, with footprint numbers (regenerates docs/claw_states.png).
+"""Top view of the claws and fingertips in each mode, with footprint numbers (regenerates docs/claw_states.png).
 
     xacro pde4430_robot/urdf/pusher_bot.urdf.xacro > /tmp/robot.urdf
     python3 docs/make_claw_figure.py /tmp/robot.urdf docs/claw_states.png
@@ -59,20 +59,25 @@ def footprint(q):
     a = np.array(pts)
     return a[:, 0].min(), a[:, 0].max(), a[:, 1].min(), a[:, 1].max(), polys
 
-STATES = {'fold': 0.0, 'open': 1.60, 'grip': 0.10, 'guide': 1.33}
-fig, axs = plt.subplots(1, 4, figsize=(16, 4.6))
-for ax, (name, th) in zip(axs, STATES.items()):
-    q = {'left_claw_joint': th, 'right_claw_joint': th}
+# mode: (claw angle, fingertip angle). Fingertips stay folded (0) except for the large sphere.
+STATES = {'fold': (0.0, 0.0), 'open': (1.60, 0.0), 'grip': (0.10, 0.0), 'guide': (1.33, 0.0),
+          'release': (0.90, 0.0), 'cage': (1.33, 3.68), 'unhook': (1.33, 3.35)}
+fig, axs = plt.subplots(2, 4, figsize=(16, 8.4))
+axs = axs.ravel()
+axs[-1].axis('off')   # 7 modes in a 2 x 4 grid
+for ax, (name, (th, fg)) in zip(axs, STATES.items()):
+    q = {'left_claw_joint': th, 'right_claw_joint': th, 'left_finger_joint': fg, 'right_finger_joint': fg}
     x0, x1, y0, y1, polys = footprint(q)
-    print(f'{name:6s} theta={th:.2f}  x {x0:+.3f}..{x1:+.3f} ({x1-x0:.3f})  y {y0:+.3f}..{y1:+.3f} ({y1-y0:.3f})')
+    print(f'{name:7s} claw={th:.2f} finger={fg:.2f}  x {x0:+.3f}..{x1:+.3f} ({x1-x0:.3f})  y {y0:+.3f}..{y1:+.3f} ({y1-y0:.3f})')
     for lname, poly in polys:
-        col = '#d93030' if 'claw' in lname else ('#404048' if lname == 'pusher' else '#cccccc')
+        col = '#e08a00' if 'finger' in lname else '#d93030' if 'claw' in lname else ('#404048' if lname == 'pusher' else '#cccccc')
         ax.add_patch(Polygon(poly, fc=col, ec='k', lw=0.5, alpha=0.9))
-    if name in ('grip',):
+    if name in ('grip', 'release'):          # small sphere / cylinder
         ax.add_patch(Circle((0.25, 0), 0.10, fc='#2e9e3e', alpha=0.5))
-    if name in ('guide', 'open'):
+    if name in ('guide', 'open', 'cage', 'unhook'):   # large sphere
         ax.add_patch(Circle((0.45, 0), 0.30, fc='#2f6fdf', alpha=0.25))
     if name == 'fold':
         ax.add_patch(plt.Rectangle((x0, -0.25), 0.5, 0.5, fill=False, ls=':', ec='#1a7fd0'))
-    ax.set_title(f'{name} ({th:.2f} rad)'); ax.set_aspect('equal'); ax.set_xlim(-0.3, 0.8); ax.set_ylim(-0.45, 0.45); ax.grid(alpha=0.3)
+    ax.set_title(f'{name}: claws {th:.2f} rad' + (f', fingertips {fg:.2f} rad' if fg else '')); ax.set_aspect('equal'); ax.set_xlim(-0.3, 0.8); ax.set_ylim(-0.45, 0.45); ax.grid(alpha=0.3)
+fig.text(0.79, 0.25, 'red: claw\norange: fingertip\n(fingertips swing out\nfor the large sphere only)', fontsize=12, va='center')
 fig.tight_layout(); fig.savefig(sys.argv[2], dpi=110)
